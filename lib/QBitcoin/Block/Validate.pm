@@ -100,6 +100,7 @@ sub validate {
     my $min_block_fee;
     my $was_standard;
     my $was_slashing;
+    my $was_burn;
     for (my $num = 0; $num < @{$block->transactions}; $num++) {
         my $transaction = $block->transactions->[$num];
         if ($transaction->is_stake && $num > 0) { # Check this before valid_for_block() which calls check_input_script()
@@ -123,9 +124,21 @@ sub validate {
             if ($was_standard && !$config->{regtest}) {
                 return "Coinbase transaction " . $transaction->hash_str . " must not be after standard transaction $was_standard";
             }
+            if ($was_burn && !$config->{regtest}) {
+                return "Coinbase transaction " . $transaction->hash_str . " must not be after burn transaction $was_burn";
+            }
             if ($was_slashing && !$config->{regtest}) {
                 return "Coinbase transaction " . $transaction->hash_str . " must not be after slashing transaction $was_slashing";
             }
+        }
+        elsif ($transaction->is_burn) {
+            if ($was_standard && !$config->{regtest}) {
+                return "Burn transaction " . $transaction->hash_str . " must not be after standard transaction $was_standard";
+            }
+            if ($was_slashing && !$config->{regtest}) {
+                return "Burn transaction " . $transaction->hash_str . " must not be after slashing transaction $was_slashing";
+            }
+            $was_burn = $transaction->hash_str;
         }
         elsif ($transaction->is_slashing) {
             $fee += $transaction->fee;

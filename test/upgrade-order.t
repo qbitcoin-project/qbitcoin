@@ -45,7 +45,7 @@ sub upgrade_tx {
     my $tx_data = pack("VC", 1, 1); # version, txin_count
     $tx_data .= "\x00" x 36 . "\x00" . "\x00" x 4; # prev output, script (var_str), sequence
     $tx_data .= pack("C", 2); # txout_count
-    $tx_data .= pack("Q<", $value) . pack("C", length(QBT_BURN_SCRIPT)) . QBT_BURN_SCRIPT;
+    $tx_data .= pack("Q<", $value) . pack("C", length(QBT_LOCK_SCRIPT)) . QBT_LOCK_SCRIPT;
     $tx_data .= pack("Q<", 0) . pack("C", length($recipient) + 2) . OP_RETURN . pack("C", length($recipient)) . $recipient;
     $tx_data .= pack("V", 0); # lock_time
     return Bitcoin::Transaction->deserialize(Bitcoin::Serialized->new($tx_data));
