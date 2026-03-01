@@ -10,7 +10,7 @@ use QBitcoin::ORM qw(find create :types);
 use QBitcoin::ValueUpgraded::PriceByLevel qw(@price_by_level);
 
 use Exporter qw(import);
-our @EXPORT_OK = qw(level_by_total upgrade_value upgradable);
+our @EXPORT_OK = qw(level_by_total upgrade_value upgradable downgrade_value);
 
 use constant TABLE => 'value_upgraded';
 
@@ -54,6 +54,26 @@ sub upgradable {
     my ($value) = @_;
 
     return upgrade_value($value, $lowest_price_level) > 0;
+}
+
+sub _downgrade_value_for_level {
+    my ($value, $level) = @_;
+
+    return int($value * 1000000 / $price_by_level[$level]);
+}
+
+sub downgrade_value {
+    my ($value, $upgraded) = @_;
+
+    my $level = level_by_total($upgraded);
+    my $btc_value = _downgrade_value_for_level($value, $level);
+    $btc_value = $upgraded if $btc_value > $upgraded;
+    while ($level > 0 && level_by_total($upgraded - $btc_value) < $level) {
+        $level--;
+        $btc_value = _downgrade_value_for_level($value, $level);
+        $btc_value = $upgraded if $btc_value > $upgraded;
+    }
+    return $btc_value;
 }
 
 1;
