@@ -26,6 +26,7 @@ use QBitcoin::Crypto qw(hash256);
 use QBitcoin::Slashing;
 use QBitcoin::ValueUpgraded qw(level_by_total);
 use QBitcoin::Utils qw(get_address_utxo);
+use QBitcoin::Coins;
 use QBitcoin::Crypto qw(hash256);
 use QBitcoin::Address qw(address_by_hash);
 use QBitcoin::Generate::Control;
@@ -228,14 +229,32 @@ sub reward_addr {
     return $conf->[0];
 }
 
+# Staked wallet addresses usable as a reward destination. Genesis-reward addresses are
+# excluded: consensus forbids decreasing their balance (Transaction::check_genesis_balance),
+# so a reward (and, in join mode, any joined coins) sent there would be locked forever.
+# If the wallet has no other staked address, fall back to the full list with a warning -
+# locking the reward is still better than not staking at all.
+sub reward_address_candidates {
+    my @address = stake_address();
+    my $genesis = QBitcoin::Coins->genesis_scripthashes // {};
+    return @address unless %$genesis && @address;
+    my @non_genesis = grep { my $addr = $_; !grep { $genesis->{$_} } $addr->scripthash } @address;
+    return @non_genesis if @non_genesis;
+    state $warned;
+    Warningf("All staked addresses hold the genesis reward, the block reward will be locked; set reward_addr or add another address")
+        unless $warned++;
+    return @address;
+}
+
 sub make_out_join {
     my ($reward, $my_txo) = @_;
 
     @$my_txo or $reward or return ();
+    my @address = reward_address_candidates();
     my $my_address;
     if ($config->{sign_alg}) {
         foreach my $sign_alg (split(/\s+/, $config->{sign_alg})) {
-            foreach my $addr (stake_address()) {
+            foreach my $addr (@address) {
                 if (grep { $_ eq $sign_alg } $addr->algo) {
                     $my_address = $addr;
                     last;
@@ -244,7 +263,7 @@ sub make_out_join {
             last if $my_address;
         }
     }
-    $my_address //= (stake_address())[0]
+    $my_address //= $address[0]
         or return ();
     my $my_amount = sum0 map { $_->value } @$my_txo;
     return QBitcoin::TXO->new_txo(
@@ -291,8 +310,9 @@ sub make_out_union {
     @$my_txo or $reward or return ();
     my @my;
     if (!@$my_txo) {
-        # Reward to all stake addresses in equal parts
-        @my = map { [ scalar($_->scripthash), 0, 1 ] } stake_address();
+        # Reward to all stake addresses in equal parts (genesis-reward addresses
+        # excluded unless the wallet has no other, see reward_address_candidates)
+        @my = map { [ scalar($_->scripthash), 0, 1 ] } reward_address_candidates();
     }
     else {
         @my = my_txo_by_address($my_txo, $timeslot);
@@ -414,6 +434,15 @@ sub make_stake_tx {
             && !$_->is_immature_reclaim($timeslot)
             && QBitcoin::Transaction->txo_stakeable($_)
     } QBitcoin::TXO->staked_utxo();
+    # Genesis-reward UTXOs provide validation weight but their value must return to
+    # the same scripthash (Transaction::check_genesis_balance), so keep them out of
+    # the configured reward scheme and give them dedicated unchanged-value outputs.
+    my $genesis = QBitcoin::Coins->genesis_scripthashes // {};
+    my @genesis_txo;
+    if (%$genesis && grep { $genesis->{$_->scripthash} } @my_txo) {
+        @genesis_txo = grep {  $genesis->{$_->scripthash} } @my_txo;
+        @my_txo      = grep { !$genesis->{$_->scripthash} } @my_txo;
+    }
     my $reward_to = $config->{reward_to} // "union";
     if ($reward_to eq "none") {
         return undef;
@@ -431,7 +460,7 @@ sub make_stake_tx {
     # is not shorter than the stake signed over the same inputs. When it exceeds
     # the limit, keep the heaviest inputs in proportion and rebuild. Each round
     # drops at least one input, so the loop terminates
-    my $probe = build_stake_tx("0e0", "", $timeslot, $reward_to, [ @my_txo ], 1);
+    my $probe = build_stake_tx("0e0", "", $timeslot, $reward_to, [ @my_txo ], \@genesis_txo, 1);
     while ($probe->size > max_stake_tx_size() && @my_txo > 1) {
         my $keep = int(@my_txo * max_stake_tx_size() / $probe->size);
         $keep = @my_txo - 1 if $keep >= @my_txo;
@@ -439,21 +468,22 @@ sub make_stake_tx {
         Infof("Stake tx size %u exceeds %u, keep %u heaviest UTXO of %u",
             $probe->size, max_stake_tx_size(), $keep, scalar(@my_txo));
         splice(@my_txo, $keep);
-        $probe = build_stake_tx("0e0", "", $timeslot, $reward_to, [ @my_txo ], 1);
+        $probe = build_stake_tx("0e0", "", $timeslot, $reward_to, [ @my_txo ], \@genesis_txo, 1);
     }
     # No block to sign for: the caller asks for the size probe itself
     length($block_sign_data // "")
         or return $probe;
     # The inputs are chosen, so they are signed once
-    return build_stake_tx($reward, $block_sign_data, $timeslot, $reward_to, [ @my_txo ]);
+    return build_stake_tx($reward, $block_sign_data, $timeslot, $reward_to, [ @my_txo ], \@genesis_txo);
 }
 
 # The stake transaction over the given inputs (the list is trimmed by the
 # output builders: an address without a reward part, or all but the best
-# address in "separate" mode). With $reserve it is not signed, see
-# Transaction::Signature::sign_transaction
+# address in "separate" mode). The genesis-reward inputs are always spent in
+# full, outside the input selection and the reward scheme (see make_stake_tx).
+# With $reserve it is not signed, see Transaction::Signature::sign_transaction
 sub build_stake_tx {
-    my ($reward, $block_sign_data, $timeslot, $reward_to, $my_txo, $reserve) = @_;
+    my ($reward, $block_sign_data, $timeslot, $reward_to, $my_txo, $genesis_txo, $reserve) = @_;
 
     # The reward-address cut goes first; the remainder is distributed to the
     # staking addresses. Union and separate need no delegation special-casing:
@@ -498,6 +528,17 @@ sub build_stake_tx {
     }
     else { # union
         push @out, make_out_union($reward_rest, $my_txo, $timeslot);
+    }
+    if (@$genesis_txo) {
+        my %genesis_sum;
+        $genesis_sum{$_->scripthash} += $_->value foreach @$genesis_txo;
+        push @out, map {
+            QBitcoin::TXO->new_txo(
+                value      => $genesis_sum{$_},
+                scripthash => $_,
+            )
+        } sort keys %genesis_sum;
+        push @$my_txo, @$genesis_txo;
     }
 
     my $tx = QBitcoin::Transaction->new(
