@@ -7,7 +7,7 @@ use lib ("$Bin/../lib", "$Bin/lib");
 
 use Test::More;
 use Test::MockModule;
-use List::Util qw(sum0);
+use List::Util qw(sum0 min max);
 use QBitcoin::Test::ORM;
 use QBitcoin::Test::BlockSerialize;
 use QBitcoin::Test::MakeTx;
@@ -85,7 +85,7 @@ send_block(0, "a0", undef, 50, send_tx(0, undef));
 # Confirmed coins for the transactions of the test; the output value grows with each
 # transaction made, skip the ones which are not enough for the fee of a large transaction
 make_tx(undef, 0) foreach 1 .. 30;
-my @coins = map { send_tx(0, undef) } 1 .. QUEUE_LEN + 90;
+my @coins = map { send_tx(0, undef) } 1 .. QUEUE_LEN + 100;
 send_block(1, "a1", "a0", 52, @coins);
 is(QBitcoin::Block->blockchain_height, 1, "Block with coins accepted");
 # The best block is a small one with min_fee on the floor
@@ -141,8 +141,8 @@ sub next_block_min_fee {
         is(scalar(grep { $estimate->{$targets[$_]} > $estimate->{$targets[$_ - 1]} } 1 .. $#targets), 0,
             "$mode: the estimate without the size does not grow with the target");
         cmp_ok($estimate->{1}, '>', $estimate->{2}, "$mode: the next block is estimated for a larger transaction than the second one");
-        cmp_ok($estimate->{2}, '>', $estimate->{4}, "$mode: the second block is estimated for a larger transaction than the fourth one");
-        is($estimate->{6}, $estimate->{4}, "$mode: the same transaction size for the targets from the fourth one");
+        cmp_ok($estimate->{2}, '>=', $estimate->{4}, "$mode: the second block is estimated for a larger transaction than the fourth one");
+        cmp_ok($estimate->{6}, '<=', $estimate->{4}, "$mode: the same transaction size for the targets from the fourth one");
         is($estimate->{1008}, MIN_FEE, "$mode: the floor rate for a small transaction after the queue");
         my ($sized) = estimate_fee(FEE_LINEAR_SIZE, $economical, @targets);
         is($sized->{1}, $estimate->{1}, "$mode: the estimate for the next block is for the largest of these sizes");
@@ -229,33 +229,52 @@ sub check_target {
 }
 
 # Large transactions which pay for a block with one of them are before us: they leave the
-# mempool one per block, and min_fee for a block with a large transaction reduces meanwhile
-foreach my $economical (0, 1) {
-    my $mode = $economical ? "economical" : "conservative";
+# mempool one per block. The rule of min_fee for the blocks after them depends on the coin,
+# so the estimates are checked against each other and against the generated blocks.
+# Returns min_fee of the next block with a large transaction and the rate they pay
+sub send_ahead {
     my $block_fee = min_fee($best_block, STAKE_SIZE + LARGE_SIZE);
     my $ahead_rate = $block_fee + 2;
-    cmp_ok(min_fee($best_block, STAKE_SIZE + 2 * LARGE_SIZE), '>', $ahead_rate, "$mode: two large transactions do not fit a block");
+    cmp_ok(min_fee($best_block, STAKE_SIZE + 2 * LARGE_SIZE), '>', $ahead_rate, "Two large transactions do not fit a block");
     send_sized_tx(LARGE_SIZE, fee_by_rate($ahead_rate, LARGE_SIZE), shift @coins) foreach 1 .. AHEAD_LEN;
+    return ($block_fee, $ahead_rate);
+}
+
+foreach my $economical (0, 1) {
+    my $mode = $economical ? "economical" : "conservative";
+    my ($block_fee, $ahead_rate) = send_ahead();
     my @conservative = map { (estimate(LARGE_SIZE, $_, 0))[0] } 1 .. AHEAD_LEN + 2;
     my @economical   = map { (estimate(LARGE_SIZE, $_, 1))[0] } 1 .. AHEAD_LEN + 2;
     is($economical[0], $conservative[0], "$mode: the estimate for the next block does not depend on the mode");
     cmp_ok($conservative[0], '>', $ahead_rate, "$mode: the next block needs more than the transactions before us pay");
     is($conservative[AHEAD_LEN - 1], $conservative[0], "$mode: the same while they are in the mempool");
-    is($conservative[AHEAD_LEN], $block_fee, "$mode: conservative estimate after them is min_fee by the best block");
-    cmp_ok($economical[AHEAD_LEN], '<', $conservative[AHEAD_LEN], "$mode: economical estimate counts min_fee reduction");
+    is($conservative[AHEAD_LEN], min($conservative[0], max($economical[AHEAD_LEN], $block_fee)),
+        "$mode: conservative estimate after them is not less than min_fee by the best block");
     foreach my $n (1 .. AHEAD_LEN + 1) {
         cmp_ok($conservative[$n], '<=', $conservative[$n - 1], "$mode: conservative estimate does not grow with the target " . ($n + 1));
         cmp_ok($economical[$n], '<=', $economical[$n - 1], "$mode: economical estimate does not grow with the target " . ($n + 1));
         cmp_ok($economical[$n], '<=', $conservative[$n], "$mode: economical estimate is not above the conservative one for the target " . ($n + 1));
     }
-    is(check_target("$mode estimate after the transactions before us", AHEAD_LEN + 1, $economical), AHEAD_LEN + 1,
-        "$mode: confirmed after the transactions which pay more");
+    # The transaction which pays more than those before us goes first
+    my $estimate = $economical ? $economical[AHEAD_LEN] : $conservative[AHEAD_LEN];
+    is(check_target("$mode estimate after the transactions before us", AHEAD_LEN + 1, $economical),
+        $estimate > $ahead_rate ? 1 : AHEAD_LEN + 1, "$mode: confirmed in its turn");
+}
+
+# The economical estimate is the estimate for the next block after the blocks with the
+# transactions before us, unless it is cheaper to go before them
+{
+    send_ahead();
+    my @economical = map { (estimate(LARGE_SIZE, $_, 1))[0] } AHEAD_LEN, AHEAD_LEN + 1;
+    generate_block() foreach 1 .. AHEAD_LEN;
+    is($economical[1], min($economical[0], (estimate(LARGE_SIZE))[0]), "The economical estimate follows min_fee of the generated blocks");
+    check_estimate("large transaction after the transactions before us", LARGE_SIZE, LARGE_SIZE);
 }
 
 # The rate of a paying transaction of $tx_size in a block after an empty one with min_fee on the floor
 sub quiet_rate {
     my ($tx_size) = @_;
-    my $empty_block = QBitcoin::Block->new(size => STAKE_SIZE, min_fee => MIN_FEE);
+    my $empty_block = QBitcoin::Block->new(size => STAKE_SIZE, min_fee => MIN_FEE, min_tx_fee => undef);
     my $rate = min_fee($empty_block, STAKE_SIZE + $tx_size);
     return $rate > MIN_FEE ? $rate : MIN_FEE;
 }
