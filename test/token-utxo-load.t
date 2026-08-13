@@ -146,7 +146,12 @@ is_deeply($stored_utxo->{$token_hash}, $memory_utxo->{$token_hash}, "Stored outp
 is($stored_utxo->{$token_hash}->[$_]->{data}, $wallet_data[$_], "Stored output $_ has its data") foreach 0 .. 3;
 
 my $my_address = FakeAddress->new(address => $wallet_address, scripthash => $wallet);
+# load_address_utxo takes the registry roles from TXO::My->my_roles; mock it
+# since the FakeAddress is not registered in the wallet
+my $txo_module = Test::MockModule->new('QBitcoin::TXO');
+$txo_module->mock('my_roles', sub { QBitcoin::Wallet::UTXO::UTXO_MY });
 QBitcoin::Generate->load_address_utxo($my_address);
+$txo_module->unmock('my_roles');
 is(scalar(grep { $_->tx_in eq $token_hash } QBitcoin::TXO->my_utxo), 4, "All the outputs are loaded to the wallet");
 foreach my $num (0 .. 3) {
     my $txo = QBitcoin::TXO->get({ tx_out => $token_hash, num => $num });

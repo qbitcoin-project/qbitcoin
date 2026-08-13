@@ -44,17 +44,14 @@ sub load_utxo {
 }
 
 # Accepts a QBitcoin::MyAddress or a QBitcoin::Delegation (both provide
-# address and scripthash); which utxo registry buckets the outputs go to is
-# decided by the object we load for, so the caller stays the single authority
-# on wallet membership
+# address and scripthash); the utxo registry roles come from TXO::My->my_roles,
+# the same authority used when outputs enter the registry on confirm - it knows
+# about own/staked addresses, delegations and stake-only genesis-reward coins
 sub load_address_utxo {
     my $class = shift;
     my ($my_address) = @_;
     my $count = 0;
     my $value = 0;
-    my $roles = $my_address->isa('QBitcoin::Delegation') ? QBitcoin::Wallet::UTXO::UTXO_DELEGATED
-        : $my_address->can('staked') && $my_address->staked ? QBitcoin::Wallet::UTXO::UTXO_STAKED
-        : QBitcoin::Wallet::UTXO::UTXO_MY;
     my $scripthash = $my_address->scripthash;
     my %block_time; # by height
     # All the outputs, as they are tracked when confirmed while the node runs
@@ -77,7 +74,7 @@ sub load_address_utxo {
                 $utxo->confirmed //= [ $height, $time ];
                 $utxo->{stakeable} //= $utxo_data->{tx_type} eq TX_TYPES_NAMES->[TX_TYPE_SLASHING] ? 0 : 1;
             }
-            QBitcoin::Wallet::UTXO::myutxo_add($utxo, $roles);
+            QBitcoin::Wallet::UTXO::myutxo_add($utxo, $utxo->my_roles);
             $count++;
             $value += $utxo->value;
         }

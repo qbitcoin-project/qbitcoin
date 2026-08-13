@@ -121,7 +121,12 @@ is($cut_utxo->{$coin_hash} && $cut_utxo->{$coin_hash}->[0]->{value}, $coin_value
 
 # The wallet loads all the outputs of its address
 my $my_address = FakeAddress->new(address => $wallet_address, scripthash => $wallet);
+# load_address_utxo takes the registry roles from TXO::My->my_roles; mock it
+# since the FakeAddress is not registered in the wallet
+my $txo_module = Test::MockModule->new('QBitcoin::TXO');
+$txo_module->mock('my_roles', sub { QBitcoin::Wallet::UTXO::UTXO_MY });
 QBitcoin::Generate->load_address_utxo($my_address);
+$txo_module->unmock('my_roles');
 my @my_utxo = QBitcoin::TXO->my_utxo;
 is(scalar(@my_utxo), DUST_OUTPUTS + 1, "All the outputs of the address are loaded to the wallet");
 is(sum0(map { $_->value } @my_utxo), $coin_value, "The coins are in the wallet");
