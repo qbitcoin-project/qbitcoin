@@ -156,45 +156,17 @@ sub del_burn     { my (undef, $value) = @_; $BURN_TOTAL    -= $value if $INITIAL
 sub _static_total {
     my ($tip) = @_;
     return 0 unless $tip;
-    my $height = _first_static_height($tip)
+    my $height = QBitcoin::Block->first_static_height($tip)
         // return 0;
     my ($prev) = QBitcoin::Block->find(height => $height - 1);
     return $prev ? _halving_sum(timeslot($prev->time), timeslot($tip->time)) : 0;
-}
-
-# The block of this height is paid the static reward, by the rule for its validation
-sub _has_static_reward {
-    my ($height) = @_;
-    my ($block) = QBitcoin::Block->find(height => $height);
-    my ($prev)  = QBitcoin::Block->find(height => $height - 1);
-    return $block && $prev && QBitcoin::Block->static_reward($prev, $block->time) > 0;
-}
-
-# The lowest height at which the static reward is non-zero, or undef if there is no static
-# reward even at the tip. Once started it is paid until the halvings make it zero (in ~80 years),
-# so this is a binary search.
-sub _first_static_height {
-    my ($tip) = @_;
-    my $lo = 1;
-    my $hi = $tip->height;
-    return undef if $hi < $lo || !_has_static_reward($hi);
-    while ($lo < $hi) {
-        my $mid = int(($lo + $hi) / 2);
-        if (_has_static_reward($mid)) {
-            $hi = $mid;
-        }
-        else {
-            $lo = $mid + 1;
-        }
-    }
-    return $lo;
 }
 
 # Sum of the static reward for the timeslots after $from up to $to.
 # The reward is constant within a halving epoch, so iterate epoch by epoch.
 sub _halving_sum {
     my ($from, $to) = @_;
-    my $start = QBitcoin::Block->halving_start;
+    my $start = QBitcoin::Block->static_start;
     my $total = 0;
     while ($from < $to) {
         # the epoch of the first timeslot to count

@@ -64,7 +64,7 @@ $block_module->unmock('static_reward');
 $bitcoin_module->mock('upgrade_stopped', sub { 1 });
 
 # The sum over the epochs is the sum of the rewards of the single timeslots
-my $halving = QBitcoin::Block->halving_start + REWARD_HALVING * BLOCK_INTERVAL;
+my $halving = QBitcoin::Block->static_start + REWARD_HALVING * BLOCK_INTERVAL;
 foreach my $range ([-3, -1], [-3, 0], [-1, 0], [-1, 1], [-5, 5], [0, 4]) {
     my ($from, $to) = map { $halving + $_ * BLOCK_INTERVAL } @$range;
     my $sum = 0;

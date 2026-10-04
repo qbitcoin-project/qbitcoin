@@ -248,8 +248,8 @@ sub validate {
             return "Transaction " . $transaction->hash_str . " has no inputs";
         }
     }
-    # After UPGRADE_FINISHED we can have no btc blocks and do not know when the upgrade was stopped,
-    # so trust the stake reward in this case (until checkpoint)
+    # After UPGRADE_FINISHED we can have no btc blocks, so the coinbase-dependent part of the
+    # reward (the reward fund) can't be verified; trust the stake reward in this case (until checkpoint)
     my $block_reward = skip_scripts() ? $stake_reward : (ref $block)->block_reward($block->prev_block, $fee, $block->time);
     $stake_reward == $block_reward
         or return "Incorrect stake reward for block " . $block->height . ": $stake_reward, expected $block_reward";
