@@ -1,0 +1,73 @@
+# Changes
+
+## 0.6.0 (2026-12-15)
+
+- Estimate the fee rate by the transaction size as min_fee of the next block with the transaction
+- Count the generation delay from the end of the previous generation and skip the slot when it ended in the second half
+- Choose the transactions for a block without reading the inputs of the ancestors again for each package
+- SLH-DSA-SHA2-128s signature algorithm (FIPS 205)
+- Estimate the fee rate by the confirmation target on the blocks built of the mempool, the economical mode counts min_fee reduction
+
+## 0.5.1 (2026-12-13)
+
+- Do not repeat the block generation on every main loop pass when there are no coins to stake
+- Change pqclean to liboqs for Falcon512 implementation
+- Do not die on leaving a branch with our block without transactions
+- Keep the peer syncing while a side branch is being connected and do not repeat the request of a pending branch
+- Request the best block of the peer when it does not answer the request we waited for
+- Keep the peer syncing while a batch of blocks waits for the transactions requested from it
+- Request the next batch of a side branch with the locators of its received part
+- Find the blocks around the requested time by the time index
+
+## 0.5.0 (2026-12-08)
+
+- Show token permissions in transaction outputs
+- Process read-only requests in reusable snapshot workers instead of a fork per request
+- Exit of a retired snapshot worker wakes up the main loop: half-close its socket and reap on EOF
+- No database ping on each return of a pooled connection, the keep-alive check is enough
+- A snapshot worker reads the database as it was at its fork: snapshot transaction opened before the master goes on
+- Idle snapshot workers are retired as soon as the master changes its state: each holds a database snapshot
+- Read-only requests wait for a free snapshot worker in a queue with clients served in turn, not processed by the master
+- Answer HTTP 503 to an API connection over the limit instead of closing it silently
+- The nearest connection timeout limits the next select(): it was set after select() into a variable of the finished pass
+- No time limit for a client whose request is processed by a snapshot worker: the main loop does not wake up for it
+- Reject an rpc input which is not an object instead of an exception in its validation
+- Token clawback: spend transfer outputs of a token by its permission
+- Show the type of token clawback transactions and their inputs spent without a signature
+
+## 0.4.0 (2026-11-23)
+
+- Update test to avoid false positive on slow cpu (emulated by qemu)
+- Report token_id and token_permissions in REST API transaction input (prevout)
+- Reject an upgrade with a restated position or height of its btc block
+- Strict condition of OP_IF and OP_NOTIF, FALSE is the empty element
+- Truth of a script element is the truth of its number
+- Migrate database, `downgrade`.`scriptpubkey` holds a script of any length
+
+## 0.3 (2026-11-21)
+
+- Skip validation of stake tx if it is not the first transaction in the block
+- Allow token control not only in create token transaction
+- Keep the required min_fee for a block above half the maximum size with no transaction paying it
+- Add value and scripthash length of stake inputs to the slashing evidence
+- Limit the number of transaction inputs to 16383
+- State only unshared stake inputs in slashing evidence, verify the shared ones as the real UTXO
+- Allow slashing transactions up to 7 MB
+- Check the size of a slashing transaction built by the node
+- Skip a slashing transaction that does not fit into the block instead of ending the block
+- Reject a slashing transaction of a stake over 4 times lighter than the lightest of the last four stakes
+- Hash the inputs of a transaction once for all its signatures instead of building the sign data for each input
+- Change the signed data of all the sighash types but SIGHASH_ALL to one unambiguous layout with the outputs hashed once
+- Sign the number of the own output with SIGHASH_SINGLE to bind the signature to its input
+- Reject SIGHASH_SINGLE signature of an input without the output of its number instead of signing no outputs
+- Reject the signatures of a stake transaction with a sighash type other than SIGHASH_ALL so the block is signed as a whole
+- Reset the time locks set by input scripts on each check: a stake transaction is checked for each block
+- Take a stake transaction only when it is delivered for a pending block, one delivery for one block
+- Update test slashing-barrier.t
+- Request transactions of a batch block once
+- Do not request the same batch of blocks again on a block announce
+- Migrate database, add `prevouts1` and `prevouts2` columns to `slashing` table
+
+## 0.2 (2026-11-09)
+
+- First tagged version
