@@ -169,6 +169,22 @@ my $forged = pack("c", TX_TYPE_UPGRADE_STOP) . "\x00" . "\x00"
     . varint(1) . H("b1") . varint(0) . varint(0) . varstr($burn_tx1) . varstr("");
 ok(!QBitcoin::Transaction->deserialize(Bitcoin::Serialized->new($forged)), "marker with non-stop spend rejected");
 
+# The spending input has the only number, below the count of the inputs. The number comes from a peer
+# as a 64-bit varint, and perl takes an array index from 2^63 on for a negative one, counted from the
+# end: 2^64-1 would be the last input once more, another marker transaction and another stop record
+# of the same spend
+sub marker_with_input {
+    my ($in_num) = @_;
+    return pack("c", TX_TYPE_UPGRADE_STOP) . "\x00" . "\x00"
+        . varint($stop->btc_block_height) . $stop->btc_block_hash . varint($stop->btc_tx_num) . varint($in_num)
+        . varstr($stop->btc_tx_data) . varstr($stop->merkle_path);
+}
+is(unpack("H*", marker_with_input(0)), unpack("H*", $serialized), "marker of the spending input built by its number");
+ok(!QBitcoin::Transaction->deserialize(Bitcoin::Serialized->new(marker_with_input(MAX_UINT64))),
+    "marker with the last input stated as the input 2^64-1 rejected");
+ok(!QBitcoin::Transaction->deserialize(Bitcoin::Serialized->new(marker_with_input(scalar @{tx_obj($spend_tx)->in}))),
+    "marker with the count of the inputs as the number of an input rejected");
+
 # Marker weight equals the coinbase weight of the whole remaining quota
 my $upgraded = tx_obj($burn_tx1)->out->[0]{value} + tx_obj($burn_tx2)->out->[0]{value};
 my $weight = $marker_tx->upgrade_stop_weight($T0 + 100, $upgraded);
