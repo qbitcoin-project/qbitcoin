@@ -514,11 +514,14 @@ sub deserialize_stop {
         Warningf("Incorrect btc transaction data in upgrade stop");
         return undef;
     }
-    my $in = $transaction->in->[$btc_in_num];
-    if (!$in) {
+    # The number must be below the count of the inputs. Perl takes an array index from 2^63 on
+    # for a negative one, counted from the end: it would be one more number of the same input,
+    # and so another marker transaction and another stop record of the same spend
+    if ($btc_in_num >= @{$transaction->in}) {
         Warningf("Incorrect btc transaction %s in upgrade stop, no input %u", $transaction->hash_str, $btc_in_num);
         return undef;
     }
+    my $in = $transaction->in->[$btc_in_num];
     my $utxo = UPGRADE_STOP_UTXO->{$in->{tx_out} . pack("V", $in->{num})};
     if (!$utxo) {
         Warningf("Btc transaction %s input %u in upgrade stop does not spend a stop utxo", $transaction->hash_str, $btc_in_num);
