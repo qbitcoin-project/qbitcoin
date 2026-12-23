@@ -67,6 +67,9 @@ sub deserialize_commitment {
     my $freeze_vout  = $data->get_varint()  // return undef;
     my $btc_txid     = $data->get(32)       // return undef;
     my $btc_vout     = $data->get_varint()  // return undef;
+    # The number of a btc output is 32-bit, in a btc outpoint as well as in the storage of the
+    # commitment. The btc transaction is not known here to check the number by its outputs
+    $btc_vout <= 0xFFFFFFFF or return undef;
     my $btc_value    = unpack("Q<", $data->get(8) // return undef);
     my $scriptpubkey = $data->get_string()  // return undef;
     return $class->new({
@@ -164,11 +167,13 @@ sub validate_spv {
         Warningf("Failed to deserialize BTC downgrade transaction");
         return -1;
     }
-    my $out = $btc_tx->out->[$commit->btc_vout];
-    unless ($out) {
+    # The number must be below the count of the outputs: perl takes an array index
+    # from 2^63 on for a negative one, counted from the end
+    if ($commit->btc_vout >= @{$btc_tx->out}) {
         Warningf("BTC downgrade tx %s has no output %u", $btc_tx->hash_hex, $commit->btc_vout);
         return -1;
     }
+    my $out = $btc_tx->out->[$commit->btc_vout];
     if (($out->{open_script} // "") ne $commit->scriptpubkey) {
         Warningf("BTC downgrade output %u scriptPubKey does not match committed destination", $commit->btc_vout);
         return -1;
