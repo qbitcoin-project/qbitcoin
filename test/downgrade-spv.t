@@ -90,6 +90,10 @@ is(proof()->validate_spv(commit(btc_txid => "\x99" x 32)), -1, "committed txid m
 
 # out-of-range vout
 is(proof()->validate_spv(commit(btc_vout => 5)), -1, "missing output index fails");
+# perl takes an array index from 2^63 on for a negative one, counted from the end:
+# 2^64-2 would be the first of the two outputs once more
+is(proof()->validate_spv(commit(btc_vout => MAX_UINT64 - 1)), -1, "output index 2^64-2 fails");
+is(proof()->validate_spv(commit(btc_vout => 2)), -1, "count of the outputs as an output index fails");
 
 # BTC payment must identify the exact qbtc freeze output it serves.
 {

@@ -92,6 +92,27 @@ my $input    = $prev . pack("C", 0) . pack("C", 1) . _vs($sig_elem) . _vs($redee
 ok(!defined QBitcoin::Transaction->deserialize(Bitcoin::Serialized->new(pack("c", TX_TYPE_DOWNGRADE) . ("\xcd" x 10))),
     "truncated downgrade commitment rejected");
 
+# The number of a btc output is 32-bit, in a btc outpoint as well as in the storage of the commitment.
+# It is a 64-bit varint on the wire, and the btc transaction is not known yet to check the number by it
+sub downgrade_wire {
+    my ($btc_vout) = @_;
+    my $commit = QBitcoin::Downgrade->new({
+        freeze_txid => $freeze_txid, freeze_vout => $freeze_vout,
+        btc_txid => $txid, btc_vout => $btc_vout, btc_value => 50_000, scriptpubkey => $spk,
+    });
+    return pack("c", TX_TYPE_DOWNGRADE) . $commit->serialize_commitment
+        . pack("C", 1) . $input
+        . pack("C", 1) . pack("Q<", 3 * DENOMINATOR) . _vs("\x11" x 20) . _vs("");
+}
+{
+    my $tx = QBitcoin::Transaction->deserialize(Bitcoin::Serialized->new(downgrade_wire(0xFFFFFFFF)));
+    is($tx && $tx->down->btc_vout, 0xFFFFFFFF, "commitment with the largest btc_vout deserialized");
+    ok(!defined QBitcoin::Transaction->deserialize(Bitcoin::Serialized->new(downgrade_wire(0xFFFFFFFF + 1))),
+        "commitment with btc_vout above 32 bits rejected");
+    ok(!defined QBitcoin::Transaction->deserialize(Bitcoin::Serialized->new(downgrade_wire(MAX_UINT64))),
+        "commitment with btc_vout 2^64-1 rejected");
+}
+
 # ---------------------------------------------------------------------------
 # Persistence: typed commitment store/fetch and FK cascade
 # ---------------------------------------------------------------------------
@@ -125,6 +146,16 @@ ok(!defined QBitcoin::Transaction->deserialize(Bitcoin::Serialized->new(pack("c"
     });
     my ($long_row) = QBitcoin::Downgrade::Commitment->find(tx_id => 2);
     ok($long_row && $long_row->scriptpubkey eq $long_spk, "stored commitment with the longest scriptpubkey round-trips");
+
+    # The largest btc_vout the consensus accepts is stored as well
+    $dbh->do("INSERT INTO `transaction` (id,hash,block_height,block_pos,tx_type,size,fee) VALUES (3,X'cc',0,2,?,10,0)",
+        undef, TX_TYPE_DOWNGRADE) or die $dbh->errstr;
+    QBitcoin::Downgrade::Commitment->create({
+        tx_id => 3, freeze_txid => $freeze_txid, freeze_vout => $freeze_vout + 2,
+        btc_txid => $txid, btc_vout => 0xFFFFFFFF, btc_value => 99, scriptpubkey => $spk,
+    });
+    my ($max_row) = QBitcoin::Downgrade::Commitment->find(tx_id => 3);
+    is($max_row && $max_row->btc_vout, 0xFFFFFFFF, "stored commitment with the largest btc_vout round-trips");
 
     $dbh->do("DELETE FROM `transaction` WHERE id = 1") or die $dbh->errstr;
     my ($gone) = QBitcoin::Downgrade::Commitment->fetch(tx_id => 1);
