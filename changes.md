@@ -1,5 +1,10 @@
 # Changes
 
+## 0.6.2 (2026-12-23)
+
+- Install Cpanel::JSON::XS by "make installdeps", it is the module we use, not JSON::XS
+- Answer a malformed http request by an error instead of an exception which stops the node, limit the size of an unpacked request body
+
 ## 0.6.1 (2026-12-22)
 
 - Move TRUE and FALSE constants from QBitcoin::RPC::Const to QBitcoin::Utils
