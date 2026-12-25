@@ -373,12 +373,12 @@ sub my_txo_by_address {
     if (@$my_txo == 1) {
         # The most common case, only one my_txo
         # Weight is not important here, so use 1
-        return [ $my_txo->[0]->scripthash, $my_txo->[0]->value, 1 ];
+        return [ $my_txo->[0]->owner_scripthash, $my_txo->[0]->value, 1 ];
     }
     my $time = $timeslot // timeslot(time());
     my %my;
     foreach my $my_txo (@$my_txo) {
-        my $my = $my{$my_txo->scripthash} //= [ 0, 0 ];
+        my $my = $my{$my_txo->owner_scripthash} //= [ 0, 0 ];
         my $value = $my_txo->value; # prevent convertion to float in case of large value
         $my->[0] += $value;
         $my->[1] += $value * ($time - txo_time($my_txo));
@@ -394,7 +394,7 @@ sub make_out_separate {
     my ($reward, $my_txo, $timeslot) = @_;
     @$my_txo or return make_out_join($reward, $my_txo);
     my ($my_best) = my_txo_by_address($my_txo, $timeslot);
-    @$my_txo = grep { $_->scripthash eq $my_best->[0] } @$my_txo;
+    @$my_txo = grep { $_->owner_scripthash eq $my_best->[0] } @$my_txo;
     return QBitcoin::TXO->new_txo(
         value      => $my_best->[1] + $reward,
         scripthash => $my_best->[0],
@@ -432,7 +432,7 @@ sub make_out_union {
     }
     if (%remove_scripthash) {
         # Remove utxo related to this address from the @$my_txo list
-        @$my_txo = grep { !$remove_scripthash{$_->scripthash} } @$my_txo;
+        @$my_txo = grep { !$remove_scripthash{$_->owner_scripthash} } @$my_txo;
     }
     return @out;
 }
@@ -536,12 +536,14 @@ sub make_stake_tx {
     # Only the part carrying this node's own tag is staked: the genesis reward may be
     # split into tagged parts between validator nodes (splitstake), and a foreign
     # part must stay untouched even though the wallet holds its key.
+    # A reclaim output of a genesis-reward key is not staked either: its value would
+    # be paid to the genesis-reward address (see TXO::My::owner_scripthash) and stay there.
     my $genesis = QBitcoin::Coins->genesis_scripthashes // {};
     my @genesis_txo;
     if (%$genesis) {
         my $my_tag = stake_tag();
         @genesis_txo = grep { $genesis->{$_->scripthash} && ($_->data // "") eq $my_tag } @my_txo;
-        @my_txo     = grep { !$genesis->{$_->scripthash} } @my_txo;
+        @my_txo     = grep { !$genesis->{$_->owner_scripthash} } @my_txo;
         if (my $split = QBitcoin::Generate->stake_split) {
             if (stake_split_done($split, $genesis, $prev_height)) {
                 Infof("Stake split completed, clear the pending spec");
