@@ -44,6 +44,17 @@ sub reclaim_address {
     return QBitcoin::MyAddress->get_by_pubkeyhash($reclaim_id);
 }
 
+# The scripthash the value of this output belongs to: its own one, or for a reclaim
+# output of our key the address of that key. A stake pays the value of its input
+# there: an output back at the shared reclaim scripthash without the reclaim_id in
+# its data could be spent by nobody.
+sub owner_scripthash {
+    my $self = shift;
+    my $address = $self->reclaim_address
+        or return $self->scripthash;
+    return scalar $address->scripthash;
+}
+
 # For a reclaim output: 1 once the CSV time-lock elapsed (reclaimable as ours), 0
 # while still locked, undef when this is not a reclaim output. Maturity is relative
 # to the confirming block time of the output: block.time + csv_sec <= now.
