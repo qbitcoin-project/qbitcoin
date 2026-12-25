@@ -42,10 +42,11 @@ $connection->protocol->command = "block";
 # transactions->[0]->is_stake. The mocked serializer carries only tx_hashes, not transaction
 # objects, so a received block has no transactions; mark "staked" blocks by injecting a stub
 # stake tx into the stored block after it is received. receive() only calls is_stake on it
-# (for the contest reference) and confirm/unconfirm on a reorg.
+# (for the contest reference) and id, confirm/unconfirm on a reorg.
 {
     package FakeStakeTx;
     sub is_stake      { 1 }
+    sub id            { }
     sub confirm       { }
     sub unconfirm     { }
     sub del_from_block { }

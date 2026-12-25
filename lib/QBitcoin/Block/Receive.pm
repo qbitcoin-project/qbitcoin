@@ -269,10 +269,15 @@ sub receive {
 
     # reset all txo in the current best branch (started from the fork block) as unspent;
     # then set output in all txo in the new branch and check it against possible double-spend
+    # unconfirm() drops the database id of a stored transaction: its record is deleted with the
+    # stored blocks of the old branch. They are deleted only when the new branch is accepted
+    # (see below), so the ids are kept here for the case it is not.
+    my %stored_id;
     for (my $bl = $class->best_block($HEIGHT // $new_best->height); $bl && $bl->height >= $new_best->height; $bl = $bl->prev_block_load) {
         $bl->prev_block_load->next_block = $bl if $bl->prev_block_load;
         Debugf("Remove block %s height %u from the best branch", $bl->hash_str, $bl->height);
         foreach my $tx (reverse @{$bl->transactions}) {
+            $stored_id{$tx->hash} = $tx->id if $tx->id;
             $tx->unconfirm($bl);
         }
     }
@@ -296,6 +301,8 @@ sub receive {
                 my $num = 0;
                 foreach my $tx (@{$bl1->transactions}) {
                     $tx->confirm($bl1, $num++);
+                    # The stored blocks of this branch were not deleted, their transactions are still stored
+                    $tx->id = $stored_id{$tx->hash};
                 }
             }
             $bl->drop_branch();

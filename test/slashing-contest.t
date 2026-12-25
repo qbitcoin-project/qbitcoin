@@ -42,6 +42,7 @@ $connection->protocol->command = "block";
 {
     package FakeStakeTx;
     sub is_stake       { 1 }
+    sub id             { }
     sub confirm        { }
     sub unconfirm      { }
     sub del_from_block { }
