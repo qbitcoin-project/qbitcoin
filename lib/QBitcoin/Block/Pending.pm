@@ -205,7 +205,8 @@ sub recv_pending_tx {
                 delete $PENDING_BLOCK{$block->hash};
                 $block->compact_tx();
                 if ($block->receive() == 0) {
-                    $block = $block->process_pending($tx->received_from);
+                    # The branch is driven by the peer which delivered the transaction, if any
+                    $block = $block->process_pending($tx->received_from_peer);
                     $received = $block if !$received || $received->height < $block->height;
                 }
                 else {

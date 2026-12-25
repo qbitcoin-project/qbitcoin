@@ -254,9 +254,14 @@ sub receive {
     return 0;
 }
 
+# The protocol of the peer the transaction was received from.
+# A transaction sent by REST or RPC has the object of its request as received_from, which only
+# continues the processing when the inputs arrive (process_tx) and outlives its connection:
+# it is not a peer, there is nobody to ask for the inputs or to mark as having pending data
 sub received_from_peer {
     my $self = shift;
-    return $self->received_from && $self->received_from->can('peer');
+    my $from = $self->received_from;
+    return $from && $from->can('peer') ? $from : undef;
 }
 
 sub process_pending {
@@ -320,7 +325,6 @@ sub add_pending_tx {
         $self->in = [ sort { _cmp_inputs($a, $b) } @{$self->in} ];
         delete $PENDING_TX_INPUT{$self->hash};
     }
-    $self->received_from->has_pending(1) if $self->received_from;
     return $self;
 }
 
@@ -932,11 +936,12 @@ sub load_txo {
 
     if ($self->input_pending || $self->input_detached) {
         # put the transaction into separate "waiting" pull (limited size) and reprocess it by each received transaction
+        my $peer = $self->received_from_peer;
         foreach my $tx_in (keys %{$self->input_pending // {}}) {
             Debugf("Save transaction %s as pending for %s", $self->hash_str, $self->hash_str($tx_in));
             # request pending inputs
             if (!$PENDING_INPUT_TX{$tx_in}) {
-                $self->received_from->request_tx($tx_in) if $self->received_from && $self->received_from->can('request_tx');
+                $peer->request_tx($tx_in) if $peer;
             }
             $PENDING_INPUT_TX{$tx_in}->{$self->hash} = $self;
         }
@@ -945,6 +950,8 @@ sub load_txo {
             $PENDING_INPUT_TX{$tx_in}->{$self->hash} = $self;
         }
         $PENDING_TX_INPUT{$self->hash} = $self;
+        # The pending transactions of the peer are dropped with its connection, see Protocol::drop_pending
+        $peer->has_pending(1) if $peer;
         foreach my $in (map { @$_ } values %{$self->input_detached // {}}) {
             $in->{txo}->spent_add($self);
         }
