@@ -21,8 +21,9 @@ use strict;
 # the exit: a socket in the select() set wakes up the main loop, a SIGCHLD does not.
 # When all the workers are busy the requests wait in the master for a free one, see
 # _enqueue(): the master does not process them itself.
-# Requests that modify in-memory or database state are never relayed and are
-# processed in the main process.
+# Requests that modify in-memory or database state are processed in the main process.
+# Such a request is relayed only when it presents the wallet password: the worker checks
+# the password (PBKDF2 is long) and does nothing more, see QBitcoin::HTTP::receive.
 
 use POSIX qw(WNOHANG :errno_h);
 use Socket qw(AF_UNIX SOCK_STREAM SHUT_WR);
@@ -35,16 +36,18 @@ use QBitcoin::Config;
 use QBitcoin::Log;
 use QBitcoin::ORM qw(db_pool_take db_pool_loaned db_pool_release db_pool_returned db_pool_maintain db_pool_close reset_dbh_after_fork disconnect_dbh db_snapshot_begin db_snapshot_end);
 use QBitcoin::ConnectionList;
-use QBitcoin::Password::Throttle qw(throttle_key throttle_failure);
+use QBitcoin::Password::Throttle qw(throttle_key throttle_failure throttle_success);
 
 use constant MAX_FORK_CHILDREN => 8;
 use constant SNAPSHOT_MAX_AGE  => 1; # sec
 
 # Flags of a worker's response
 use constant {
-    # The request failed the wallet-password check: the worker cannot update the master's
-    # brute-force counters (its memory is a copy-on-write snapshot), the master records it
+    # The worker has checked the wallet password of the request, and this is the result.
+    # The brute-force counters are in the master (the memory of the worker is a
+    # copy-on-write snapshot), the master counts it
     RESPONSE_AUTH_FAILURE => 0x01,
+    RESPONSE_AUTH_PASSED  => 0x04,
     # The worker exits after this response (the request raised an exception, so the
     # state of the worker and of its database connection is not trusted anymore)
     RESPONSE_LAST         => 0x02,
@@ -57,8 +60,11 @@ use constant SHUTDOWN_WAIT       => 1; # sec
 my @LISTEN_SOCKETS;
 # pid => worker: { pid, sock, fileno, signature, born, served, rbuf, wbuf } and, while it
 # processes a request, { busy, client, key, ip }: the connection waiting for the response,
-# the throttle key and printable address for recording a failed wallet-password check
+# the throttle key and printable address for counting the result of a wallet-password check
 my %WORKERS;
+# The responses read from the workers in this pass of the main loop and not given to
+# their clients yet: [ client, response, result of the wallet-password check ]
+my @RESPONSES;
 # pid => worker which was told to exit and has not closed its end of the socket pair yet
 my %RETIRED;
 # The requests waiting for a free worker: client key => [ { client, request }, ... ]
@@ -67,17 +73,19 @@ my %QUEUE;
 my @QUEUE_ORDER;
 my %WORKER_CALLBACKS; # pid => function to call when the child has exited, for any child of ours
 my $IS_CHILD = 0;
-my $AUTH_FAILURE = 0;
+my $PASSWORD_CHECKED = 0; # RESPONSE_AUTH_* flag of the request being processed
 my $REQUEST_FAILED = 0;
 my $STATE_SIGNATURE = sub { "" };
 my $LOCAL_STATE = 0;
 
 sub is_child { $IS_CHILD }
 
-# Called (in the worker) when the request failed the wallet-password check,
-# see QBitcoin::HTTP::register_auth_failure
-sub auth_failure {
-    $AUTH_FAILURE = 1;
+# Called (in the worker) with the result of the wallet-password check of the request,
+# see QBitcoin::HTTP::check_wallet_password
+sub password_checked {
+    my $class = shift;
+    my ($ok) = @_;
+    $PASSWORD_CHECKED = $ok ? RESPONSE_AUTH_PASSED : RESPONSE_AUTH_FAILURE;
     return;
 }
 
@@ -126,7 +134,7 @@ sub state_signature {
 }
 
 # The master has processed a request itself or has changed its state in some other way
-# which state_signature() does not show (the wallet, the brute-force counters). The idle
+# which state_signature() does not show (the wallet). The idle
 # workers are told to exit right now and not when the next request comes: each of them
 # holds a snapshot of the database, and with SQLite such a reader keeps the replaced data
 # in the WAL file, which the request being processed may need to purge (see
@@ -186,7 +194,7 @@ sub _assign {
         }
         $worker->{busy} = 1;
         $worker->{served}++;
-        $worker->{key} = throttle_key($connection->addr);
+        $worker->{key} = $connection->protocol->auth_throttle_key;
         $worker->{ip} = $connection->ip;
         weaken($worker->{client} = $connection);
         return 1;
@@ -349,7 +357,7 @@ sub _close_inherited {
     # The master's ends of the other workers' socket pairs
     close($_->{sock}) foreach values(%WORKERS), values(%RETIRED);
     %WORKERS = %RETIRED = %QUEUE = ();
-    @QUEUE_ORDER = ();
+    @QUEUE_ORDER = @RESPONSES = ();
     return;
 }
 
@@ -358,7 +366,7 @@ sub _worker_loop {
 
     my $status = 0;
     while (defined(my $data = _read_frame($sock))) {
-        $AUTH_FAILURE = $REQUEST_FAILED = 0;
+        $PASSWORD_CHECKED = $REQUEST_FAILED = 0;
         my $response = eval {
             my ($attr, $request) = @{thaw($data)};
             $connection_class->process_relayed($attr, $request);
@@ -368,7 +376,7 @@ sub _worker_loop {
             $status = 1;
             last;
         }
-        my $flags = ($AUTH_FAILURE ? RESPONSE_AUTH_FAILURE : 0) | ($REQUEST_FAILED ? RESPONSE_LAST : 0);
+        my $flags = $PASSWORD_CHECKED | ($REQUEST_FAILED ? RESPONSE_LAST : 0);
         _write_all($sock, pack("NC", length($response), $flags) . $response)
             or last; # the master has gone
         if ($REQUEST_FAILED) {
@@ -461,16 +469,16 @@ sub _read {
     $worker->{rbuf} = "";
     $worker->{busy} = 0;
     my $client = delete $worker->{client};
-    if ($flags & RESPONSE_AUTH_FAILURE) {
-        # Recorded even if the client has not waited for the response; the counters
-        # are a part of the state the workers answer from
-        throttle_failure($worker->{key}, $worker->{ip});
-        # Not state_changed(): the caller is in a loop over the workers, the stale ones
-        # are retired after it
-        $LOCAL_STATE++;
+    my $password_ok = $flags & RESPONSE_AUTH_PASSED ? 1 : $flags & RESPONSE_AUTH_FAILURE ? 0 : undef;
+    if (defined $password_ok) {
+        # Counted even if the client has not waited for the response. The workers do
+        # not answer from the counters, so their snapshots stay good
+        $password_ok ? throttle_success($worker->{key}) : throttle_failure($worker->{key}, $worker->{ip});
     }
     _forget($worker) if $flags & RESPONSE_LAST;
-    $client->protocol->relayed_response($response) if $client && $client->protocol;
+    # Not given to the client here: the caller is in a loop over the workers, and
+    # relayed_response() may process the request in the master, which retires them
+    push @RESPONSES, [ $client, $response, $password_ok ] if $client;
     return;
 }
 
@@ -590,6 +598,10 @@ sub process_io {
     # After the live ones: a worker found dead above is reaped in the same pass
     foreach my $worker (values %RETIRED) {
         _read_retired($worker) if vec($rin, $worker->{fileno}, 1) == 1;
+    }
+    while (my $relayed = shift @RESPONSES) {
+        my ($client, $response, $password_ok) = @$relayed;
+        $client->protocol->relayed_response($response, $password_ok) if $client->protocol;
     }
     _queue_run();
     return;

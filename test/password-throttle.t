@@ -3,9 +3,10 @@ use warnings;
 use strict;
 
 # Brute-force limit for the wallet password: exponential per-source lockout
-# (QBitcoin::Password::Throttle), the gates in RPC process_request,
-# cmd_setwalletpassword and REST check_access. Reporting a failure from a forked
-# read-only request handler to the master is tested in snapshot-workers.t.
+# (QBitcoin::Password::Throttle) and its gate in QBitcoin::HTTP::receive for the
+# requests which present the password: gated RPC commands, setwalletpassword and
+# the REST requests under check_access. Here the requests are processed by the
+# master; the same with snapshot workers is tested in password-check.t.
 
 use FindBin '$Bin';
 use lib ("$Bin/../lib", "$Bin/lib");
@@ -23,11 +24,12 @@ use QBitcoin::Const;
 use QBitcoin::RPC::Const;
 use QBitcoin::Config;
 use QBitcoin::Password;
-use QBitcoin::Password::Throttle qw(throttle_key throttle_delay throttle_failure throttle_success);
+use QBitcoin::Password::Throttle qw(throttle_key throttle_delay throttle_attempt throttle_failure throttle_success);
 use QBitcoin::RPC;
 use QBitcoin::REST;
 
 $config->{regtest} = 1;
+$config->{fork_requests} = 0;
 
 my $JSON = Cpanel::JSON::XS->new;
 
@@ -42,8 +44,8 @@ $throttle_mock->mock('Warningf', sub {}); # the failure log is not part of the c
 {
     package TestConnection;
     use QBitcoin::Accessors qw(mk_accessors);
-    mk_accessors(qw(ip addr port socket sendbuf type_id));
-    sub new { my $class = shift; return bless { sendbuf => "", port => 12345, @_ }, $class }
+    mk_accessors(qw(ip addr port socket sendbuf recvbuf type_id));
+    sub new { my $class = shift; return bless { sendbuf => "", recvbuf => "", port => 12345, @_ }, $class }
     sub disconnect { close($_[0]->{socket}) if $_[0]->{socket}; $_[0]->{socket} = undef }
 }
 
@@ -71,6 +73,20 @@ is(throttle_delay("unit"), 500, "the delay counts down with time");
 throttle_success("unit");
 is(throttle_delay("unit"), 0, "success resets the failure history");
 
+# An attempt is paid for when it starts, by a source with failures only
+throttle_attempt("attempt");
+is(throttle_delay("attempt"), 0, "the attempt of a source without failures does not lock it out");
+throttle_failure("attempt", "10.9.9.9");
+$NOW += 2;
+is(throttle_delay("attempt"), 0, "the lockout after the first failure has expired");
+throttle_attempt("attempt");
+is(throttle_delay("attempt"), 2, "the next attempt locks the source out as if it has failed already");
+is(throttle_failure("attempt", "10.9.9.9"), 2, "its failure is counted once");
+$NOW += 3;
+throttle_attempt("attempt");
+throttle_success("attempt");
+is(throttle_delay("attempt"), 0, "its success cancels the lockout");
+
 throttle_failure("forget", "10.9.9.9");
 $NOW += 3601;
 is(throttle_delay("forget"), 0, "failure history expires after FORGET_TIME");
@@ -86,7 +102,7 @@ throttle_failure("evict-new", "10.9.9.9");
 is(throttle_failure("evict-first", "10.9.9.9"), 1, "the oldest entry was evicted from the full table");
 is(throttle_failure("evict-1", "10.9.9.9"), 2, "a newer entry survived the eviction");
 
-# --- RPC gate (QBitcoin::RPC::process_request and cmd_setwalletpassword) ---
+# --- RPC: the gated commands and setwalletpassword ---
 
 QBitcoin::Password->set_password("pass1");
 
@@ -97,15 +113,18 @@ $rpc_mock->mock('send', sub { $rpc_sent = $_[1]; 0 });
 sub rpc_request {
     my ($conn, $method, $params, %extra) = @_;
     my $body = $JSON->encode({ method => $method, params => $params, %extra });
-    my $request = HTTP::Request->new(POST => "/", HTTP::Headers->new(Content_Type => "application/json"), $body);
+    my $request = HTTP::Request->new(POST => "/",
+        HTTP::Headers->new(Content_Type => "application/json", Content_Length => length($body)), $body);
+    $request->protocol("HTTP/1.1");
     $rpc_sent = undef;
     my $rpc = bless { connection => $conn }, 'QBitcoin::RPC';
-    $rpc->process_request($request);
+    $conn->recvbuf = $request->as_string("\r\n");
+    $rpc->receive();
     return $JSON->decode(HTTP::Response->parse($rpc_sent)->content);
 }
 
 my $conn_a = TestConnection->new(ip => "10.0.0.1", addr => v4_addr("10.0.0.1"));
-my $key_a  = throttle_key($conn_a->addr);
+my $key_a  = pack("C", PROTOCOL_RPC) . throttle_key($conn_a->addr);
 
 my $res = rpc_request($conn_a, "walletunlock", []);
 is($res->{error}{code}, ERR_WALLET_PASSWORD_REQUIRED, "walletunlock without a password asks for it");
@@ -140,7 +159,7 @@ ok(!$res->{error}, "setwalletpassword succeeds after the lockout expires");
 ok(QBitcoin::Password->check_password("pass2"), "the password was changed");
 is(throttle_delay($key_a), 0, "and the counter is reset");
 
-# --- REST gate (QBitcoin::REST::check_access) ---
+# --- REST: the requests under check_access ---
 
 my $rest_sent;
 my $rest_mock = Test::MockModule->new('QBitcoin::REST');
@@ -149,15 +168,17 @@ $rest_mock->mock('send', sub { $rest_sent = $_[1]; 0 });
 sub rest_access {
     my ($conn, $auth) = @_;
     my $request = HTTP::Request->new(GET => "/wallet/my_addresses");
+    $request->protocol("HTTP/1.1");
     $request->header(Authorization => "Basic " . encode_base64("user:$auth", "")) if defined $auth;
     $rest_sent = undef;
     my $rest = bless { connection => $conn }, 'QBitcoin::REST';
-    my $deny = $rest->check_access($request);
-    return (defined($deny) ? HTTP::Response->parse($rest_sent) : undef, $rest);
+    $conn->recvbuf = $request->as_string("\r\n");
+    $rest->receive();
+    return (HTTP::Response->parse($rest_sent), $rest);
 }
 
 my $conn_b = TestConnection->new(ip => "10.0.0.2", addr => v4_addr("10.0.0.2"));
-my $key_b  = throttle_key($conn_b->addr);
+my $key_b  = pack("C", PROTOCOL_REST) . throttle_key($conn_b->addr);
 
 my ($response) = rest_access($conn_b, undef);
 is($response->code, 401, "REST without credentials gets the Basic auth challenge");
@@ -173,9 +194,17 @@ is($response->header("Retry-After"), 1, "with the Retry-After header");
 like($response->content, qr/Too many failed wallet password attempts/, "and the lockout message");
 
 $NOW += 2;
-(my $deny, my $rest) = rest_access($conn_b, "pass2");
-is($deny, undef, "the correct password is accepted after the lockout expires");
+($response, my $rest) = rest_access($conn_b, "pass2");
+is($response->code, 200, "the correct password is accepted after the lockout expires");
 is($rest->{auth_password}, "pass2", "and stashed for the handlers");
 is(throttle_delay($key_b), 0, "success resets the counter");
+
+# The counters of RPC and REST are separate
+my $conn_c = TestConnection->new(ip => "10.0.0.3", addr => v4_addr("10.0.0.3"));
+rpc_request($conn_c, "walletunlock", [], password => "bad3");
+$res = rpc_request($conn_c, "walletunlock", [], password => "pass2");
+like($res->{error}{message}, qr/Too many failed wallet password attempts/, "a wrong password by RPC locks the RPC requests of the address out");
+($response) = rest_access($conn_c, "pass2");
+is($response->code, 200, "and not its REST requests");
 
 done_testing();

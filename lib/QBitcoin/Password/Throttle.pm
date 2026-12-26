@@ -3,17 +3,17 @@ use warnings;
 use strict;
 
 # Brute-force protection for the wallet password: per-source failure counters
-# with exponential backoff, kept in the master process memory. While a source
-# is locked out its requests are rejected before the expensive PBKDF2 check,
-# so a password flood cannot saturate the node either. A failure detected in a
-# forked read-only request handler cannot update these counters directly (the
-# child works on a copy-on-write snapshot); it is reported to the master with
-# the response instead, see QBitcoin::Fork.
+# with exponential backoff, kept in the master process memory and used by the
+# master only: it rejects a request of a locked out source before the password
+# is checked anywhere, see QBitcoin::HTTP::receive. The check itself (PBKDF2)
+# runs in a snapshot worker when there are workers, and the worker reports the
+# result to the master with its response, see QBitcoin::Fork.
 
 use Exporter qw(import);
 our @EXPORT_OK = qw(
     throttle_key
     throttle_delay
+    throttle_attempt
     throttle_failure
     throttle_success
     throttle_message
@@ -47,8 +47,7 @@ sub throttle_key {
 }
 
 # Seconds until the next password attempt from this source is allowed, 0 if it
-# is not locked out. Only reads the state, so it is safe in a forked child too
-# (on the snapshot inherited from the master)
+# is not locked out
 sub throttle_delay {
     my ($key) = @_;
     my $entry = $FAILED{$key}
@@ -59,6 +58,25 @@ sub throttle_delay {
         return 0;
     }
     return $entry->{until} > $time ? $entry->{until} - $time : 0;
+}
+
+sub _delay {
+    my ($count) = @_;
+    return $count >= 10 ? MAX_DELAY : BASE_DELAY << ($count - 1);
+}
+
+# A password of this source is going to be checked. The check takes time and may
+# run in a worker, so a source with failures pays for the attempt right now, as if
+# it has failed already: the requests which come before the result are locked out
+# and do not get an attempt each. throttle_failure() confirms that, throttle_success()
+# cancels. A source without failures is not limited, its requests are checked in
+# parallel; each of those which fail is counted
+sub throttle_attempt {
+    my ($key) = @_;
+    my $entry = $FAILED{$key}
+        or return;
+    $entry->{until} = _now() + _delay($entry->{count} + 1);
+    return;
 }
 
 # Register a failed password attempt and extend the lockout; $ip is the
@@ -72,7 +90,7 @@ sub throttle_failure {
         $entry = $FAILED{$key} = { count => 0 };
     }
     my $count = ++$entry->{count};
-    my $delay = $count >= 10 ? MAX_DELAY : BASE_DELAY << ($count - 1);
+    my $delay = _delay($count);
     $entry->{last}  = $time;
     $entry->{until} = $time + $delay;
     Warningf("Incorrect wallet password from %s: %u failed attempts, next attempt allowed in %u seconds",

@@ -15,7 +15,8 @@ use QBitcoin::Block;
 use QBitcoin::Generate;
 use QBitcoin::Fork;
 use QBitcoin::ORM qw(db_alive db_failed);
-use QBitcoin::Password::Throttle qw(throttle_key throttle_delay throttle_failure throttle_success);
+use QBitcoin::Password;
+use QBitcoin::Password::Throttle qw(throttle_key throttle_delay throttle_attempt throttle_failure throttle_success);
 
 use constant ATTR => qw(
     ip
@@ -86,20 +87,53 @@ sub receive {
         my $refused = $self->check_request($http_request);
         return $refused if defined $refused;
     }
-    if ($self->request_is_read_only($http_request)) {
+    my $read_only = $self->request_is_read_only($http_request);
+    # Not all we get as uri has a path
+    my $password = eval { $self->request_password($http_request) };
+    if (defined($password) && !QBitcoin::Fork->is_child) {
+        # Brute-force limit for the wallet password, see QBitcoin::Password::Throttle.
+        # A client which is locked out is refused here, before its password is checked
+        # anywhere and without disclosing whether it matches
+        my $key = $self->auth_throttle_key;
+        if (my $delay = throttle_delay($key)) {
+            return $self->response_throttled($delay);
+        }
+        throttle_attempt($key);
+    }
+    if (!$read_only && QBitcoin::Fork->is_child) {
+        # We are the worker, and all the master wants of a request which is not
+        # read-only is the check of its password: the result goes with the (empty)
+        # response, see QBitcoin::Fork. The request itself is never processed here
+        $self->check_wallet_password($password);
+        return 0;
+    }
+    if ($read_only || defined($password)) {
         if (QBitcoin::Fork->dispatch($self->connection, $request)) {
             # A snapshot worker processes the request, now or when one is free,
             # see relayed_response()
             $self->in_worker = 1;
+            if (!$read_only) {
+                # The worker only checks the password: this is the long part of the
+                # request, and the main loop is not for it. Then the request is
+                # processed here, see relayed_response()
+                $self->{password_request} = $request;
+                $self->{password_changes} = QBitcoin::Password->changes;
+            }
             return 0;
         }
         # We are the worker, or there is no worker for the request (fork is disabled
         # or unavailable): process the request here
     }
-    else {
-        # Whatever the request changes, the snapshots of the workers do not have it
-        QBitcoin::Fork->state_changed;
-    }
+    return $self->process_changing($http_request) unless $read_only;
+    return $self->process_here($http_request);
+}
+
+# Process here a request which is not read-only
+sub process_changing {
+    my $self = shift;
+    my ($http_request) = @_;
+    # Whatever the request changes, the snapshots of the workers do not have it
+    QBitcoin::Fork->state_changed;
     return $self->process_here($http_request);
 }
 
@@ -139,12 +173,23 @@ sub request_is_read_only { 0 }
 # the (already sent) error response. Overridden in QBitcoin::REST and QBitcoin::RPC.
 sub check_request { undef }
 
-# The response of the snapshot worker to the request of this client
+# The wallet password which the request presents and which is to be checked for it,
+# undef if there is no such. Overridden in QBitcoin::REST and QBitcoin::RPC.
+sub request_password { undef }
+
+# The response of the snapshot worker to the request of this client; $password_ok is
+# the result of the wallet password check if the worker has made one
 sub relayed_response {
     my $self = shift;
-    my ($response) = @_;
+    my ($response, $password_ok) = @_;
     $self->in_worker = 0;
     $self->update_time = time(); # the time to take the response is counted from now
+    if (defined(my $request = $self->{password_request})) {
+        # The worker has checked the password and nothing more, see receive().
+        # If the password was changed meanwhile, it was a check of another password
+        undef $password_ok if $self->{password_changes} != QBitcoin::Password->changes;
+        return $self->process_relayed_here($request, $password_ok);
+    }
     length($response)
         or return $self->connection->disconnect();
     return $self->send($response);
@@ -155,6 +200,7 @@ sub relay_failed {
     my $self = shift;
     $self->in_worker = 0;
     $self->update_time = time();
+    delete @$self{qw(password_request password_changes)};
     return $self->response_error("Internal error", ERR_INTERNAL_ERROR);
 }
 
@@ -164,40 +210,68 @@ sub relay_unavailable {
     my ($request) = @_;
     $self->in_worker = 0;
     $self->update_time = time();
+    return $self->process_relayed_here($request);
+}
+
+# Process here the request which was given to a worker: the worker has only checked
+# its wallet password, or there was no worker
+sub process_relayed_here {
+    my $self = shift;
+    my ($request, $password_ok) = @_;
+    my $http_request = HTTP::Request->parse($request);
     my $connection = $self->connection;
-    $self->process_here(HTTP::Request->parse($request)) == 0
+    # Not read-only: it was given to a worker for the check of the password only
+    my $changing = defined(delete $self->{password_request});
+    delete $self->{password_changes};
+    my $res;
+    if ($changing) {
+        # The result of the worker, for check_wallet_password()
+        local $self->{password_checked} = [ eval { $self->request_password($http_request) } // "", $password_ok ]
+            if defined $password_ok;
+        $res = $self->process_changing($http_request);
+    }
+    else {
+        $res = $self->process_here($http_request);
+    }
+    $res == 0
         or $connection->failed(); # as the main loop does after receive()
     return;
 }
 
-# Brute-force limit for the wallet password, keyed by the remote address:
-# seconds until the next attempt from this client is allowed, 0 if not locked
-# out. Works in a snapshot worker too, on the state inherited from the master:
-# a failure makes the snapshots stale, see QBitcoin::Fork
-sub auth_throttle_delay {
+# The counter of failed wallet password attempts this client belongs to: the counters
+# of RPC and REST are separate (the clients of a local proxy to REST do not lock out
+# the local RPC clients), within the protocol the key is the client address
+sub auth_throttle_key {
     my $self = shift;
-    return throttle_delay(throttle_key($self->connection->addr));
+    return pack("C", $self->type_id) . throttle_key($self->connection->addr);
 }
 
-# Record a failed wallet-password attempt. A snapshot worker cannot update the
-# master's counters directly, so it flags the failure to be reported with the
-# response and recorded by the master, see QBitcoin::Fork
-sub register_auth_failure {
+# Is it the wallet password? This is the only place where a password presented by
+# a request is checked, and where the result is counted for the brute-force limit.
+# The limit itself is applied before, see receive()
+sub check_wallet_password {
     my $self = shift;
+    my ($password) = @_;
+    # An empty password cannot be set, so it is no attempt to guess
+    defined($password) && length($password)
+        or return 0;
+    if (my $checked = $self->{password_checked}) {
+        # A worker has checked it for this request, and the master has counted the
+        # result already, see QBitcoin::Fork
+        return $checked->[1] if $checked->[0] eq $password;
+    }
+    my $ok = QBitcoin::Password->check_password($password);
     if (QBitcoin::Fork->is_child) {
-        QBitcoin::Fork->auth_failure;
+        # The counters are in the master: it gets the result with the response
+        QBitcoin::Fork->password_checked($ok);
+    }
+    elsif ($ok) {
+        throttle_success($self->auth_throttle_key);
     }
     else {
-        throttle_failure(throttle_key($self->connection->addr), $self->connection->ip);
+        throttle_failure($self->auth_throttle_key, $self->connection->ip);
     }
-}
-
-# Reset the failure history after a successful password check. No-op in a
-# snapshot worker (the master would never see the change); a stale counter is
-# harmless and expires by itself
-sub register_auth_success {
-    my $self = shift;
-    throttle_success(throttle_key($self->connection->addr)) unless QBitcoin::Fork->is_child;
+    return $ok;
 }
 
 sub send {

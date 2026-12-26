@@ -49,6 +49,34 @@ sub request_is_read_only {
     return $self->readonly($body->{method}) ? 1 : 0;
 }
 
+# The wallet password is presented in the top-level "password" field and is checked
+# for the commands gated by it (see process_request) and for setwalletpassword,
+# which checks the current password itself
+sub request_password {
+    my $self = shift;
+    my ($http_request) = @_;
+    QBitcoin::Password->is_set
+        or return undef;
+    my $body = eval { $JSON->decode($http_request->decoded_content) }
+        or return undef;
+    $body = $body->[0] if ref($body) eq "ARRAY";
+    # As process_request() takes it: a request it refuses is not an attempt
+    ref($body) eq "HASH" && $body->{method} && !ref($body->{method}) && ref($body->{params}) eq "ARRAY"
+        or return undef;
+    $self->requires_password($body->{method}) || $body->{method} eq "setwalletpassword"
+        or return undef;
+    my $password = $body->{password};
+    return defined($password) && !ref($password) && length($password) ? $password : undef;
+}
+
+# The client exceeded the wallet-password attempt limit; sent without checking
+# the password at all, see QBitcoin::Password::Throttle
+sub response_throttled {
+    my $self = shift;
+    my ($delay) = @_;
+    return $self->response_error(throttle_message($delay), ERR_WALLET_PASSWORD_INCORRECT);
+}
+
 # See QBitcoin::HTTP::check_request
 sub check_request {
     my $self = shift;
@@ -115,16 +143,9 @@ sub process_request {
         if (!defined $self->auth_password) {
             return $self->response_error("This command requires the wallet password", ERR_WALLET_PASSWORD_REQUIRED);
         }
-        # Brute-force limit: while the client is locked out, reject before the
-        # expensive password check, without disclosing whether the password matches
-        if (my $delay = $self->auth_throttle_delay) {
-            return $self->response_error(throttle_message($delay), ERR_WALLET_PASSWORD_INCORRECT);
-        }
-        if (!QBitcoin::Password->check_password($self->auth_password)) {
-            $self->register_auth_failure;
-            return $self->response_error("Incorrect wallet password", ERR_WALLET_PASSWORD_INCORRECT);
-        }
-        $self->register_auth_success;
+        # The brute-force limit is applied before, see QBitcoin::HTTP::receive
+        $self->check_wallet_password($self->auth_password)
+            or return $self->response_error("Incorrect wallet password", ERR_WALLET_PASSWORD_INCORRECT);
     }
     $self->validate_args == 0
         or return -1;

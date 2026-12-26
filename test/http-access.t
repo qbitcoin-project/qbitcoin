@@ -167,7 +167,7 @@ ok(QBitcoin::Password->check_password("secret"), "rpc: it is the one he gave");
         $JSON->encode({ method => "walletunlock", params => [], password => "guess" }));
     like(rpc_error($response), qr/web page/, "rpc: no password guess for a page");
     is($checks, 0, "rpc: the password was not checked");
-    is(throttle_delay(throttle_key($LOCAL_ADDR)), 0, "rpc: and the local clients are not locked out");
+    is(throttle_delay(pack("C", PROTOCOL_RPC) . throttle_key($LOCAL_ADDR)), 0, "rpc: and the local clients are not locked out");
 }
 
 # --- REST with the wallet password: any name, the same content type rule ---

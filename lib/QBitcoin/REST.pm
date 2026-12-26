@@ -1160,30 +1160,15 @@ sub check_access {
     my $self = shift;
     my ($http_request) = @_;
     if (QBitcoin::Password->is_set) {
-        # Brute-force limit: while the client is locked out, reject before the
-        # expensive password check, without disclosing whether the password matches
-        if (my $delay = $self->auth_throttle_delay) {
-            return $self->http_throttled($delay);
-        }
-        my $auth = $http_request->header('Authorization');
-        if (defined($auth) && $auth =~ /^\s*Basic\s+(\S+)/i) {
-            my $decoded = eval { decode_base64($1) };
-            if (defined($decoded)) {
-                my (undef, $password) = split(/:/, $decoded, 2);
-                if (defined($password)) {
-                    if (QBitcoin::Password->check_password($password)) {
-                        $self->register_auth_success;
-                        # Keep the verified plaintext password for handlers that need
-                        # it as the wallet password (unlock via the staking toggle,
-                        # key encryption on import, password change)
-                        $self->{auth_password} = $password;
-                        return undef;
-                    }
-                    # A password was presented and did not match; requests without
-                    # credentials (the browser's first request) are not counted
-                    $self->register_auth_failure;
-                }
-            }
+        # The brute-force limit is applied before, see QBitcoin::HTTP::receive.
+        # A request without credentials (the browser's first request) is not an attempt
+        my $password = $self->request_password($http_request);
+        if (defined($password) && $self->check_wallet_password($password)) {
+            # Keep the verified plaintext password for handlers that need
+            # it as the wallet password (unlock via the staking toggle,
+            # key encryption on import, password change)
+            $self->{auth_password} = $password;
+            return undef;
         }
         return $self->http_auth_required;
     }
@@ -1202,6 +1187,26 @@ sub local_host_name {
     return is_ip_literal($name) && ($name eq "::1" || $name =~ /^127\./) ? 1 : 0;
 }
 
+# The wallet password is presented by HTTP Basic auth and is checked for /admin/*
+# and /wallet/*, see check_access()
+sub request_password {
+    my $self = shift;
+    my ($http_request) = @_;
+    QBitcoin::Password->is_set
+        or return undef;
+    my @path = $http_request->uri->path_segments;
+    shift @path if @path && $path[0] eq "";
+    @path && ($path[0] eq "admin" || $path[0] eq "wallet")
+        or return undef;
+    my $auth = $http_request->header('Authorization');
+    defined($auth) && $auth =~ /^\s*Basic\s+(\S+)/i
+        or return undef;
+    my $decoded = eval { decode_base64($1) }
+        // return undef;
+    my (undef, $password) = split(/:/, $decoded, 2);
+    return defined($password) && length($password) ? $password : undef;
+}
+
 sub http_auth_required {
     my $self = shift;
     my $body = "Authentication required";
@@ -1217,7 +1222,7 @@ sub http_auth_required {
 
 # The client exceeded the wallet-password attempt limit; sent without checking
 # the password at all, see QBitcoin::Password::Throttle
-sub http_throttled {
+sub response_throttled {
     my $self = shift;
     my ($delay) = @_;
     my $body = throttle_message($delay);

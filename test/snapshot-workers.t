@@ -48,7 +48,7 @@ $rpc_mock->mock('cmd_getblockcount', sub { Time::HiRes::sleep(1); $_[0]->respons
 $rpc_mock->mock('cmd_getmempoolinfo', sub { die "test exception\n" });
 $rpc_mock->mock('cmd_getindexinfo', sub { kill('KILL', $$); sleep 10 });
 $rpc_mock->mock('cmd_getbestblockhash', sub {
-    $_[0]->register_auth_failure;
+    QBitcoin::Fork->password_checked(0); # as check_wallet_password() does in a worker
     $_[0]->response_error("Incorrect wallet password", ERR_WALLET_PASSWORD_INCORRECT);
 });
 # Not read-only: processed in the master
@@ -316,13 +316,13 @@ is(rpc("ping")->{result}->{pid}, $pid6, "the worker is used again after its clie
 
 # --- A failed wallet-password check ---
 
-my $key = throttle_key($CLIENT_ADDR);
+my $key = pack("C", PROTOCOL_RPC) . throttle_key($CLIENT_ADDR);
 is(throttle_delay($key), 0, "no lockout before the failure");
 $res = rpc("getbestblockhash");
 is($res->{content}->{error}->{code}, ERR_WALLET_PASSWORD_INCORRECT, "the worker rejected the password");
 cmp_ok(throttle_delay($key), ">", 0, "the failure is recorded by the master");
 my $pid7 = rpc("ping")->{result}->{pid};
-ok($pid7 != $pid6 && $pid7 != $$, "and the workers without it are retired");
+is($pid7, $pid6, "and the workers are not retired: they do not answer from the counters");
 
 # --- An exception in the request ---
 
