@@ -459,14 +459,15 @@ sub _rollback_to_checkpoint {
     Warningf("Rolling back blockchain from height %u to %d to recover from checkpoint failure",
         $HEIGHT // -1, $target_height);
 
-    # Unconfirm and free in-memory blocks (those not yet stored to DB)
+    # Unconfirm the blocks which are in memory, stored to DB or not
+    my @unwound;
     while (defined($HEIGHT) && $HEIGHT > $target_height) {
         my $h = $HEIGHT;
         if (my $bl = delete $best_block[$h]) {
             foreach my $tx (reverse @{$bl->transactions}) {
                 $tx->unconfirm($bl);
             }
-            $bl->free();
+            push @unwound, $bl;
         }
         $HEIGHT--;
     }
@@ -477,14 +478,27 @@ sub _rollback_to_checkpoint {
         $best_block[$HEIGHT]->next_block(undef);
     }
 
-    # Handle blocks already stored to DB
+    # Delete the stored blocks. The transactions of those which are only in DB are unconfirmed
+    # there; the transactions of the blocks unwound above are skipped as already unconfirmed.
     my $class = 'QBitcoin::Block';
     if ($class->max_db_height > $target_height) {
         QBitcoin::Block->delete_since_height($target_height + 1);
         $class->max_db_height($target_height);
     }
 
+    # The unwound blocks are freed only now: a block keeps its stake transaction in memory,
+    # and a stake transaction dropped before would be loaded from DB again as a confirmed one
+    $_->free() foreach @unwound;
+
     $MIN_INCORE_HEIGHT = undef if defined($MIN_INCORE_HEIGHT) && $MIN_INCORE_HEIGHT > $target_height + 1;
+
+    # The new best block may be only in DB: load it, as prev_block_load() does
+    if (defined($HEIGHT) && !$best_block[$HEIGHT]) {
+        if (my ($block) = $class->find(height => $HEIGHT)) {
+            $block->to_cache;
+            $best_block[$HEIGHT] = $block;
+        }
+    }
 }
 
 sub store_blocks {

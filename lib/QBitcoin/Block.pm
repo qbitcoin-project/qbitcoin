@@ -304,7 +304,12 @@ sub delete_since_height {
     foreach my $tx_hashref ($tx_class->fetch( block_height => { '>=', $height }, -sortby => 'block_height DESC, block_pos DESC')) {
         push @coinbase_tx_id, $tx_hashref->{id} if $tx_hashref->{tx_type} == TX_TYPE_COINBASE;
         my $tx = $tx_class->get($tx_hashref->{hash});
-        if (!$tx) {
+        if ($tx) {
+            # A stored block may be still in memory, and such a block is unwound there with its
+            # transactions by the caller: only the records of these transactions are deleted here
+            defined($tx->block_height) or next;
+        }
+        else {
             $tx_class->pre_load($tx_hashref);
             $tx = $tx_class->new($tx_hashref);
             if ($tx->validate_hash) {
