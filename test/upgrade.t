@@ -11,13 +11,16 @@ use QBitcoin::Const;
 use QBitcoin::Config;
 use QBitcoin::BlockchainParams;
 use QBitcoin::Crypto qw(hash160);
+use QBitcoin::Address qw(script_by_pubkey);
 use QBitcoin::Coinbase;
+use QBitcoin::RedeemScript;
 use QBitcoin::TXO;
 use QBitcoin::Transaction;
 use QBitcoin::Mempool;
 use QBitcoin::Block;
 use QBitcoin::Script::OpCodes qw(:OPCODES);
 use Bitcoin::Block;
+use Bitcoin::Protocol;
 use Bitcoin::Serialized;
 use Bitcoin::Transaction;
 
@@ -304,5 +307,102 @@ is(upgrade_from_peer($far_block, $far_out_num, $far_out_num), 0, "Upgrade of the
 is(join(",", map { $_->{btc_out_num} } @stored), "0,$far_out_num", "Records of the btc outputs 0 and 65536");
 my @chosen = grep { $_->up && $_->up->btc_tx_hash eq $far_tx->hash } QBitcoin::Mempool->choose_for_block(0, $time, undef, 1);
 is(join(",", map { $_->up->btc_out_num } @chosen), "0,$far_out_num", "Both upgrades are chosen for a block");
+
+# The recipient stated in OP_RETURN is the scripthash of an output: 20 bytes of hash160 or 32 bytes of
+# hash256. Data of another length is not a recipient, it is ignored as any incorrect OP_RETURN and the
+# recipient is taken from the first input. Such data must reach neither the output of the upgrade nor
+# the storage, where the scripthash has room for 32 bytes
+my $sender_scripthash = hash160(script_by_pubkey($btc_pubkey));
+
+# A btc transaction spent from P2PKH with an upgrade output followed by OP_RETURN with the recipient
+sub upgrade_to {
+    my ($recipient, $upgrade_value) = @_;
+    my $tx_data = pack("VC", 1, 1); # version, txin_count
+    $tx_data .= "\x00" x 36 . pack("C", length($btc_in_script)) . $btc_in_script . "\x00" x 4; # prev output, script (var_str), sequence
+    $tx_data .= pack("C", 2); # txout_count
+    $tx_data .= pack("Q<", $upgrade_value) . pack("C", length($upgrade_script)) . $upgrade_script;
+    $tx_data .= pack("Q<", 0) . pack("C", length($recipient) + 2) . OP_RETURN . pack("C", length($recipient)) . $recipient;
+    $tx_data .= pack("V", 0); # lock_time
+    return Bitcoin::Transaction->deserialize(Bitcoin::Serialized->new($tx_data));
+}
+
+foreach my $len (20, 32) {
+    my $recipient = pack("C", $len) x $len;
+    is(unpack("H*", QBitcoin::Coinbase->get_scripthash(upgrade_to($recipient, 550000), 0)), unpack("H*", $recipient),
+        "Recipient of $len bytes in OP_RETURN");
+}
+foreach my $len (19, 21, 31, 33, 40, 75) {
+    my $recipient = pack("C", $len) x $len;
+    is(unpack("H*", QBitcoin::Coinbase->get_scripthash(upgrade_to($recipient, 550000), 0)), unpack("H*", $sender_scripthash),
+        "OP_RETURN with $len bytes is not a recipient");
+}
+
+# The block of the only btc transaction, after the last btc block created above
+my $next_height = COINBASE_CONFIRM_BLOCKS * 2 + 3;
+my $next_prev_hash = $far_confirm_block->hash;
+sub next_btc_block {
+    my ($block_tx, $scanned) = @_;
+    my $blk = Bitcoin::Block->new(
+        version      => 1,
+        height       => $next_height++,
+        prev_hash    => $next_prev_hash,
+        transactions => [ $block_tx ],
+        time         => $time - COINBASE_CONFIRM_TIME,
+        bits         => 1234,
+        chainwork    => 11112222,
+        nonce        => 0,
+        scanned      => $scanned,
+    );
+    $blk->merkle_root = $blk->calculate_merkle_root;
+    $next_prev_hash = $blk->hash = $blk->calculate_hash;
+    $blk->create;
+    return $blk;
+}
+
+# From a peer: the output of the upgrade pays to the 40 bytes stated in OP_RETURN
+my $long_recipient = "\x40" x 40;
+my $long_block = next_btc_block(upgrade_to($long_recipient, 650000), 1);
+
+sub long_from_peer {
+    my ($out_scripthash) = @_;
+    my $block_tx = $long_block->transactions->[0];
+    my $out_value = $block_tx->out->[0]->{value};
+    my $peer_up = QBitcoin::Coinbase->new({
+        btc_block_height => $long_block->height,
+        btc_block_hash   => $long_block->hash,
+        btc_tx_num       => 0,
+        btc_out_num      => 0,
+        btc_tx_hash      => $block_tx->hash,
+        btc_tx_data      => $block_tx->data,
+        merkle_path      => $long_block->merkle_path(0),
+        value_btc        => $out_value,
+        value            => $out_value,
+        upgrade_level    => 0,
+        scripthash       => $out_scripthash,
+    });
+    my $peer_out = QBitcoin::TXO->new_txo({
+        value      => int($out_value * (1 - UPGRADE_FEE)),
+        scripthash => $out_scripthash,
+        data       => "",
+    });
+    return from_peer($peer_up, $peer_out);
+}
+
+is(long_from_peer($long_recipient), -1, "Upgrade to the 40 bytes of OP_RETURN from a peer");
+ok(!QBitcoin::RedeemScript->find(hash => $long_recipient), "The 40 bytes are not stored as a scripthash");
+is(long_from_peer($sender_scripthash), 0, "Upgrade with 40 bytes in OP_RETURN to the first input from a peer");
+
+# From the scan of a btc block
+my $scan_recipient = "\x75" x 75;
+my $scan_tx = upgrade_to($scan_recipient, 750000);
+my $scan_block = next_btc_block($scan_tx, 0);
+Bitcoin::Protocol::process_transactions(undef, $scan_block, Bitcoin::Serialized->new(pack("C", 1) . $scan_tx->data));
+@stored = QBitcoin::Coinbase->fetch(btc_tx_hash => $scan_tx->hash);
+is(scalar(@stored), 1, "Upgrade with 75 bytes in OP_RETURN is found by the scan");
+my ($scan_script) = @stored ? QBitcoin::RedeemScript->find(id => $stored[0]->{scripthash}) : ();
+is($scan_script && unpack("H*", $scan_script->hash), unpack("H*", $sender_scripthash), "Its recipient is the first input");
+ok(!QBitcoin::RedeemScript->find(hash => $scan_recipient), "The 75 bytes are not stored as a scripthash");
+my ($scanned_block) = Bitcoin::Block->find(hash => $scan_block->hash);
+is($scanned_block->scanned, 1, "The btc block is scanned");
 
 done_testing();

@@ -276,7 +276,8 @@ sub get_scripthash {
         or return undef;
     if (@{$tx->out} > $out_num+1 && substr(my $out_script = $tx->out->[$out_num+1]->{open_script}, 0, 1) eq OP_RETURN) {
         my $len = unpack("C", substr($out_script, 1, 1));
-        if (!$len || $len < 20 || $len > 75 || length($out_script) != $len + 2) {
+        # The recipient is the scripthash of an output: hash160 or hash256 of its redeem script
+        if (!$len || ($len != 20 && $len != 32) || length($out_script) != $len + 2) {
             Warningf("Incorrect QBT upgrade script in tx %s, ignore tx_data", $tx->hash_str);
         }
         else {
