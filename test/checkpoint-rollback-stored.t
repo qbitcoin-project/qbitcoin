@@ -4,10 +4,10 @@ use strict;
 
 # Rollback to the previous checkpoint (a wrong block at a checkpoint height on top of our best
 # branch) when the blocks to roll back are stored. The last of them are still in memory as well:
-# such a block is unwound in memory with its transactions, and only its records are deleted
-# from the database. A block which is only in the database is unwound by its records.
-# Each transaction must be unconfirmed once, the stake transaction goes with its block,
-# and the node goes on from the checkpoint.
+# all of them are unwound in memory with their transactions (a block which is only in the database
+# is loaded for that), and only the records are deleted from the database.
+# Each transaction must be unconfirmed once, the stake transaction goes with its block and its
+# static reward, and the node goes on from the checkpoint.
 
 use FindBin '$Bin';
 use lib ("$Bin/../lib", "$Bin/lib");
@@ -111,7 +111,8 @@ $transaction_module->mock('_mempool_remove', sub { $mempool{$_[0]->hash}-- if $_
 # The checkpoint list is a compile-time constant: checkpoints at heights 0 and 10
 my %checkpoint = (0 => "a0", 10 => "a10");
 my $block_module = Test::MockModule->new('QBitcoin::Block');
-$block_module->mock('static_reward', sub { 0 });
+my $static_reward = 1000;
+$block_module->mock('static_reward', sub { $_[1] ? $static_reward : 0 });
 $block_module->mock('max_checkpoint_height', sub { 10 });
 my $receive_module = Test::MockModule->new('QBitcoin::Block::Receive');
 $receive_module->mock('max_checkpoint_height', sub { 10 });
@@ -149,11 +150,14 @@ my $coins = UPGRADE_POW ? $btc_value : 0; # emitted by an upgrade
 
 my $up0 = send_raw_tx(make_upgrade(0));
 ok(send_block(0, "a0", undef, 50, $up0), "block 0 accepted");
-# Block 1 will be only in the database
+# Blocks 1 and 2 will be only in the database
 my $up1 = send_raw_tx(make_upgrade(1));
 my $std1 = send_raw_tx(make_tx($up0, 0));
 ok(send_block(1, "a1", "a0", 60, $up1, $std1), "block 1 accepted");
-foreach my $height (2 .. 7) {
+store();
+my $stake2 = make_tx($std1, -1);
+ok(send_block(2, "a2", "a1", 70, $stake2), "block 2 with a stake transaction accepted");
+foreach my $height (3 .. 7) {
     store();
     send_block($height, "a$height", "a" . ($height - 1), 50 + $height * 10);
 }
@@ -162,16 +166,16 @@ my $up8 = send_raw_tx(make_upgrade(2));
 my $std8 = send_raw_tx(make_tx($up1, 0));
 ok(send_block(8, "a8", "a7", 130, $up8, $std8), "block 8 accepted");
 store();
-my $stake = make_tx($std1, -1);
+my $stake = make_tx($stake2, -1);
 my $paid9 = send_raw_tx(make_tx($up8, 1));
 ok(send_block(9, "a9", "a8", 140, $stake, $paid9), "block 9 with a stake transaction accepted");
 store();
 
 is(QBitcoin::Block->blockchain_height, 9, "best height is 9");
 is(QBitcoin::Block->max_db_height, 9, "all blocks are stored");
-ok(!QBitcoin::Block->best_block(1), "block 1 is not in memory");
+ok(!QBitcoin::Block->best_block($_), "block $_ is not in memory") foreach 1, 2;
 ok(QBitcoin::Block->best_block($_), "block $_ is in memory") foreach 8, 9;
-is(QBitcoin::Coins->total, GENESIS_REWARD + 3 * $coins, "coins of the three upgrades are counted");
+is(QBitcoin::Coins->total, GENESIS_REWARD + 3 * $coins + 2 * $static_reward, "coins of the three upgrades and of the two stakes are counted");
 is(upgrade_records(), 3, "upgrade records are stored") if UPGRADE_POW;
 
 %unconfirmed = %mempool = ();
@@ -180,7 +184,7 @@ is($@, "", "rollback is completed");
 ok(!$accepted, "wrong checkpoint block rejected");
 is(QBitcoin::Block->blockchain_height, 0, "rolled back to the previous checkpoint");
 ok(QBitcoin::Block->best_block(0), "the best block is in memory");
-is(QBitcoin::Coins->total, GENESIS_REWARD + $coins, "coins of the rolled back upgrades are not counted");
+is(QBitcoin::Coins->total, GENESIS_REWARD + $coins, "coins of the rolled back blocks are not counted");
 
 foreach ([ "upgrade of block 1", $up1 ], [ "transaction of block 1", $std1 ], [ "upgrade of block 8", $up8 ],
          [ "transaction of block 8", $std8 ], [ "transaction of block 9", $paid9 ]) {
@@ -190,8 +194,11 @@ foreach ([ "upgrade of block 1", $up1 ], [ "transaction of block 1", $std1 ], [ 
     ok($cached && !defined($cached->block_height) && !$cached->id, "$name is in the mempool");
     is($mempool{$tx->hash}, 1, "$name counted in the mempool once") if $tx->is_mempool_limited;
 }
-is($unconfirmed{$stake->hash}, 1, "stake transaction unconfirmed once");
-is(QBitcoin::Transaction->get($stake->hash), undef, "stake transaction dropped with its block");
+foreach ([ "stake transaction of block 2", $stake2 ], [ "stake transaction of block 9", $stake ]) {
+    my ($name, $tx) = @$_;
+    is($unconfirmed{$tx->hash}, 1, "$name unconfirmed once");
+    is(QBitcoin::Transaction->get($tx->hash), undef, "$name dropped with its block");
+}
 
 is(scalar(() = QBitcoin::Block->find(height => { '>' => 0 })), 0, "no blocks above the checkpoint in the database");
 is(scalar(() = QBitcoin::Transaction->fetch(block_height => { '>' => 0 })), 0, "no transactions above the checkpoint in the database");
@@ -200,7 +207,8 @@ is(upgrade_records(), 1, "upgrade records of the rolled back blocks are deleted"
 # The node goes on: the same chain is accepted again, up to the checkpoint and above
 my $again = eval {
     ok(send_block(1, "a1", "a0", 60, $up1, $std1), "block 1 accepted again");
-    send_block($_, "a$_", "a" . ($_ - 1), 50 + $_ * 10) foreach 2 .. 7;
+    ok(send_block(2, "a2", "a1", 70, $stake2), "block 2 accepted again");
+    send_block($_, "a$_", "a" . ($_ - 1), 50 + $_ * 10) foreach 3 .. 7;
     ok(send_block(8, "a8", "a7", 130, $up8, $std8), "block 8 accepted again");
     ok(send_block(9, "a9", "a8", 140, $stake, $paid9), "block 9 accepted again");
     ok(send_block(10, "a10", "a9", 150), "checkpoint block accepted");
@@ -210,7 +218,7 @@ my $again = eval {
 ok($again, "the chain is received again") or diag($@);
 is(QBitcoin::Block->blockchain_height, 10, "best height is the checkpoint");
 is(QBitcoin::Block->max_db_height, 10, "all blocks are stored again");
-is(QBitcoin::Coins->total, GENESIS_REWARD + 3 * $coins, "coins of the three upgrades are counted again");
+is(QBitcoin::Coins->total, GENESIS_REWARD + 3 * $coins + 2 * $static_reward, "coins of the upgrades and of the stakes are counted again");
 is(upgrade_records(), 3, "upgrade records are stored again") if UPGRADE_POW;
 is($warnings, 0, "no perl warnings");
 

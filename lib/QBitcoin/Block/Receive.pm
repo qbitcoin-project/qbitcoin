@@ -459,46 +459,36 @@ sub _rollback_to_checkpoint {
     Warningf("Rolling back blockchain from height %u to %d to recover from checkpoint failure",
         $HEIGHT // -1, $target_height);
 
-    # Unconfirm the blocks which are in memory, stored to DB or not
+    # Unwind the best branch down to the checkpoint as a reorg does: each block is unconfirmed in
+    # memory with its transactions, and a block which is only in DB is loaded for that
     my @unwound;
-    while (defined($HEIGHT) && $HEIGHT > $target_height) {
-        my $h = $HEIGHT;
-        if (my $bl = delete $best_block[$h]) {
-            foreach my $tx (reverse @{$bl->transactions}) {
-                $tx->unconfirm($bl);
-            }
-            push @unwound, $bl;
+    for (my $bl = $best_block[$HEIGHT]; $bl && $bl->height > $target_height; $bl = $bl->prev_block_load) {
+        $bl->prev_block_load; # the static reward of a block depends on its previous block
+        foreach my $tx (reverse @{$bl->transactions}) {
+            $tx->unconfirm($bl);
         }
-        $HEIGHT--;
+        push @unwound, $bl;
     }
-    $HEIGHT = undef if defined($HEIGHT) && $HEIGHT < 0;
+    delete @best_block[$target_height + 1 .. $HEIGHT];
+    $HEIGHT = $target_height >= 0 ? $target_height : undef;
 
     # Clear next_block pointer on new best tip
     if (defined($HEIGHT) && $best_block[$HEIGHT]) {
         $best_block[$HEIGHT]->next_block(undef);
     }
 
-    # Delete the stored blocks. The transactions of those which are only in DB are unconfirmed
-    # there; the transactions of the blocks unwound above are skipped as already unconfirmed.
+    # Delete the stored blocks: their transactions are unconfirmed above, only the records are left
     my $class = 'QBitcoin::Block';
     if ($class->max_db_height > $target_height) {
         QBitcoin::Block->delete_since_height($target_height + 1);
         $class->max_db_height($target_height);
     }
 
-    # The unwound blocks are freed only now: a block keeps its stake transaction in memory,
-    # and a stake transaction dropped before would be loaded from DB again as a confirmed one
+    # The unwound blocks are freed only now: a block keeps its stake transaction in memory, and
+    # a stake transaction dropped before its record is deleted would be taken there as confirmed
     $_->free() foreach @unwound;
 
     $MIN_INCORE_HEIGHT = undef if defined($MIN_INCORE_HEIGHT) && $MIN_INCORE_HEIGHT > $target_height + 1;
-
-    # The new best block may be only in DB: load it, as prev_block_load() does
-    if (defined($HEIGHT) && !$best_block[$HEIGHT]) {
-        if (my ($block) = $class->find(height => $HEIGHT)) {
-            $block->to_cache;
-            $best_block[$HEIGHT] = $block;
-        }
-    }
 }
 
 sub store_blocks {
