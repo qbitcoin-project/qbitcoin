@@ -63,7 +63,7 @@ RUN apk add --no-cache \
     perl openssl sqlite-libs gmp \
     perl-cpanel-json-xs perl-dbd-sqlite perl-dbd-mysql perl-dbi \
     perl-http-message perl-hash-multivalue perl-params-validate \
-    perl-role-tiny perl-tie-ixhash perl-cryptx busybox-extras
+    perl-role-tiny perl-tie-ixhash perl-cryptx nginx
 
 COPY --from=builder /usr/local/lib/perl5 /usr/local/lib/perl5
 COPY --from=builder /usr/local/share/perl5 /usr/local/share/perl5
@@ -89,7 +89,18 @@ RUN { \
     echo "Unsupported dbi ${dbi}, choose sqlite or mysql" >&2; \
     exit 1; \
   fi; \
-  /bin/busybox-extras httpd -p 9558 -u nobody -c /qbitcoin/admin/etc/httpd.conf; \
+  for nginx_dir in /run/nginx /dev/shm/nginx ""; do \
+    mkdir -p "${nginx_dir}" 2>/dev/null && cp /qbitcoin/admin/etc/nginx.conf "${nginx_dir}/" 2>/dev/null && break; \
+  done; \
+  if [ -n "${nginx_dir}" ]; then \
+    ip -4 route show default | while read -r dst via gateway rest; do \
+      if [ "${via}" = "via" ]; then echo "${gateway} 1;"; fi; \
+    done | sort -u > ${nginx_dir}/gateway.conf && \
+    if [ -e /proc/net/if_inet6 ]; then echo "listen [::]:9558;"; fi > ${nginx_dir}/listen.conf && \
+    nginx -e stderr -p ${nginx_dir}/ -c nginx.conf; \
+  else \
+    echo "No web admin interface: nginx has no place to write to, neither /run/nginx nor /dev/shm/nginx" >&2; \
+  fi; \
   /qbitcoin/bin/qbitcoin-init --dbi=${dbi} --database=${database} /qbitcoin/db && \
   notify_args=""; \
   if [ -n "${notify_url}" ]; then \

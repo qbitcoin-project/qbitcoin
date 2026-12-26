@@ -1132,9 +1132,21 @@ sub peer_info {
     return \@peers;
 }
 
+# A local proxy is a local client itself, and only it sees the address of its own
+# client. It tells the address by X-Forwarded-For: its value is given by the proxy
+# or is appended by it to what the client sent, so the request is local when all the
+# addresses there are loopback ones. A proxy which does not set the header makes each
+# of its clients a local one
 sub is_local {
     my $self = shift;
-    return $self->connection->my_ip eq "127.0.0.1";
+    my ($http_request) = @_;
+    $self->connection->my_ip eq "127.0.0.1"
+        or return 0;
+    defined(my $forwarded = $http_request->header('X-Forwarded-For'))
+        or return 1;
+    my @clients = split(/,/, $forwarded, -1)
+        or return 0;
+    return (grep { !/^\s*(?:127(?:\.[0-9]{1,3}){3}|::1)\s*\z/ } @clients) ? 0 : 1;
 }
 
 # Guard for /admin/* and /wallet/*.
@@ -1142,7 +1154,8 @@ sub is_local {
 # - If a wallet password is configured, require HTTP Basic auth (the username is
 #   ignored, only the password is checked) and allow the request from any address.
 # - If no password is configured, keep the historical localhost-only restriction:
-#   the request has come to the loopback address and names it, see local_host_name().
+#   the request has come from this host, see is_local(), and names the loopback
+#   address, see local_host_name().
 sub check_access {
     my $self = shift;
     my ($http_request) = @_;
@@ -1174,7 +1187,7 @@ sub check_access {
         }
         return $self->http_auth_required;
     }
-    return $self->is_local && local_host_name($http_request) ? undef : $self->http_response(403, "Forbidden");
+    return $self->is_local($http_request) && local_host_name($http_request) ? undef : $self->http_response(403, "Forbidden");
 }
 
 # The Host header is the name the browser has resolved to get here. A page of another
