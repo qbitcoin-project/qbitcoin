@@ -1898,7 +1898,8 @@ sub min_tx_block_height {
         my $min_rel_height = $in->{min_rel_block_height}
             or next;
         my $txo = $in->{txo};
-        $TX_SEQ_DEPENDS{$txo->tx_in}->{$self->hash} = $self if !$block; # reset $self->{min_tx_rel_block_height} if previous tx confirmed or unconfirmed
+        # reset $self->{min_tx_rel_block_height} if previous tx confirmed or unconfirmed
+        $TX_SEQ_DEPENDS{$txo->tx_in}->{$self->hash} = $self if !$block && $self->is_cached;
         my $txo_height = QBitcoin::Transaction->txo_height($txo, $block);
         if (defined($txo_height)) {
             $min_tx_height = $min_rel_height + $txo_height if defined($min_tx_height) && $min_tx_height < $min_rel_height + $txo_height;
