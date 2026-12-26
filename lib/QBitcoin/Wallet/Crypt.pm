@@ -41,6 +41,7 @@ use Crypt::KeyDerivation qw(pbkdf2);
 use Crypt::PRNG qw(random_bytes);
 use MIME::Base64 qw(encode_base64 decode_base64);
 use QBitcoin::Setting;
+use QBitcoin::Password;
 
 use constant SETTING_NAME => 'wallet_master_key';
 
@@ -130,6 +131,9 @@ sub unwrap_master_key {
     my ($password) = @_;
     my $stored = _stored()
         // return undef;
+    # The wallet password is not longer, see QBitcoin::Password: no key derivation for such
+    defined($password) && length($password) <= QBitcoin::Password::MAX_LEN()
+        or return undef;
     my ($iter, $salt_b64, $nonce_b64, $data_b64) = $stored =~ /^v1\$(\d+)\$([^\$]+)\$([^\$]+)\$([^\$]+)\z/
         or return undef;
     my $salt  = decode_base64($salt_b64);
