@@ -111,6 +111,32 @@ sub block_pool {
     return $block_pool{$hash};
 }
 
+# Is the block built on top of the best branch? Then the best branch is the branch of the block
+sub continues_best {
+    my $self = shift;
+    my $prev = $self->prev_block
+        or return 0;
+    return defined($HEIGHT) && $prev->height == $HEIGHT && $best_block[$HEIGHT]->hash eq $prev->hash;
+}
+
+# The ancestor of this block which has the transaction and is not in the best branch; if there is
+# no one, undef and the height of the fork: the best branch up to this height is the branch of
+# this block too. A block which is not in the pool is a stored one, i.e. of the best branch.
+sub branch_confirmed {
+    my $self = shift;
+    my ($tx_hash) = @_;
+    my $tx = QBitcoin::Transaction->get($tx_hash);
+    my %in_block = map { $_ => 1 } $tx ? $tx->in_blocks : ();
+    my $fork_height = $self->height - 1;
+    for (my $block = $self->prev_block; $block && $block->is_cached; $block = $block->prev_block) {
+        my $best = $best_block[$block->height];
+        last if $best && $best->hash eq $block->hash;
+        return $block if $in_block{$block->hash};
+        $fork_height = $block->height - 1;
+    }
+    return (undef, $fork_height);
+}
+
 sub receive {
     my $self = shift;
     my ($loaded) = @_;

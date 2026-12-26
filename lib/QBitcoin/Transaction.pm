@@ -1376,9 +1376,12 @@ sub valid_for_block {
         }
     }
     if (!skip_scripts()) {
-        ( $self->min_tx_time // "Inf" ) <= timeslot($block->time)
+        # A lock relative to the confirmation of an input is counted by the branch of the block. The
+        # transaction keeps the locks counted by the best branch: they fit a block on top of it only
+        my @branch = $block->continues_best ? () : ($block);
+        ( $self->min_tx_time(@branch) // "Inf" ) <= timeslot($block->time)
             or return -1;
-        ( $self->min_tx_block_height // "Inf" ) <= $block->height
+        ( $self->min_tx_block_height(@branch) // "Inf" ) <= $block->height
             or return -1;
     }
     return 0;
@@ -1654,11 +1657,20 @@ sub is_cached {
     return exists($TRANSACTION{$self->hash}) && refaddr($TRANSACTION{$self->hash}) == refaddr($self);
 }
 
+# Height (and time, if it is known here) of the block which confirmed the transaction of the output:
+# in the branch of the $block if it is set, otherwise in the best branch
 sub txo_height {
     my $class = shift;
-    my ($txo) = @_;
+    my ($txo, $block) = @_;
     my $block_time;
     my $block_height;
+    my $fork_height;
+    if ($block) {
+        (my $confirmed, $fork_height) = $block->branch_confirmed($txo->tx_in);
+        if ($confirmed) {
+            return wantarray ? ($confirmed->height, $confirmed->time) : $confirmed->height;
+        }
+    }
     if (my $tx_in = $class->get($txo->tx_in)) {
         # block_time may be differ from the time of the best block with block_height if we're checking alternative branch
         $block_time = $tx_in->block_time;
@@ -1674,14 +1686,16 @@ sub txo_height {
         Errf("No input transaction %s for txo", $txo->tx_in_str);
         return undef;
     }
+    # The best branch above the fork is not the branch of the block
+    return undef if defined($fork_height) && defined($block_height) && $block_height > $fork_height;
     return wantarray ? ($block_height, $block_time) : $block_height;
 }
 
 sub txo_time {
     my $class = shift;
-    my ($txo) = @_;
+    my ($txo, $block) = @_;
 
-    my ($block_height, $block_time) = $class->txo_height($txo);
+    my ($block_height, $block_time) = $class->txo_height($txo, $block);
     if (!$block_time) {
         defined($block_height) or return undef;
         # The transaction was loaded from the database, so we can get block time from the blockchain
@@ -1808,6 +1822,8 @@ sub new_coinbase {
 # Methods min_tx_time and min_tx_block_height cache calculated values to $self->{min_tx_rel_time} and $self->{min_tx_rel_block_height} keys
 # Set these values to undef means that dependent transaction is not confirmed, so the transaction should not be confirmed too
 # Delete these values means these values are unknown and should be recalculated in input scripts
+# The kept values are counted by the best branch, i.e. for the next block of it. The methods called with a block
+# count the values by the branch of this block (see txo_height) and keep nothing
 
 # For standard transaction this can be set by check_input_script() if it execute "checklocktimeverify" opcode
 sub set_min_tx_time {
@@ -1821,11 +1837,12 @@ sub set_min_tx_time {
 
 sub min_tx_time {
     my $self = shift;
+    my ($block) = @_;
 
     if ($self->up) {
         return $self->up->min_tx_time;
     }
-    if (exists $self->{min_tx_rel_time}) {
+    if (!$block && exists $self->{min_tx_rel_time}) {
         return $self->{min_tx_rel_time};
     }
     if (!exists $self->{min_tx_time}) {
@@ -1839,8 +1856,8 @@ sub min_tx_time {
             or next;
         my $txo = $in->{txo};
         # reset $self->{min_tx_rel_time} if previous tx confirmed or unconfirmed
-        $TX_SEQ_DEPENDS{$txo->tx_in}->{$self->hash} = $self if $self->is_cached;
-        my $txo_time = QBitcoin::Transaction->txo_time($txo);
+        $TX_SEQ_DEPENDS{$txo->tx_in}->{$self->hash} = $self if !$block && $self->is_cached;
+        my $txo_time = QBitcoin::Transaction->txo_time($txo, $block);
         if (defined($txo_time)) {
             $min_tx_time = $min_rel_time + $txo_time if defined($min_tx_time) && $min_tx_time < $min_rel_time + $txo_time;
         }
@@ -1848,6 +1865,7 @@ sub min_tx_time {
             $min_tx_time = undef;
         }
     }
+    return $min_tx_time if $block;
     return $self->{min_tx_rel_time} = $min_tx_time;
 }
 
@@ -1862,11 +1880,12 @@ sub set_min_tx_block_height {
 
 sub min_tx_block_height {
     my $self = shift;
+    my ($block) = @_;
 
     if ($self->up) {
         return -1;
     }
-    if (exists $self->{min_tx_rel_block_height}) {
+    if (!$block && exists $self->{min_tx_rel_block_height}) {
         return $self->{min_tx_rel_block_height};
     }
     if (!exists $self->{min_tx_block_height}) {
@@ -1879,8 +1898,8 @@ sub min_tx_block_height {
         my $min_rel_height = $in->{min_rel_block_height}
             or next;
         my $txo = $in->{txo};
-        $TX_SEQ_DEPENDS{$txo->tx_in}->{$self->hash} = $self; # reset $self->{min_tx_rel_block_height} if previous tx confirmed or unconfirmed
-        my $txo_height = QBitcoin::Transaction->txo_height($txo);
+        $TX_SEQ_DEPENDS{$txo->tx_in}->{$self->hash} = $self if !$block; # reset $self->{min_tx_rel_block_height} if previous tx confirmed or unconfirmed
+        my $txo_height = QBitcoin::Transaction->txo_height($txo, $block);
         if (defined($txo_height)) {
             $min_tx_height = $min_rel_height + $txo_height if defined($min_tx_height) && $min_tx_height < $min_rel_height + $txo_height;
         }
@@ -1888,6 +1907,7 @@ sub min_tx_block_height {
             $min_tx_height = undef;
         }
     }
+    return $min_tx_height if $block;
     return $self->{min_tx_rel_block_height} = $min_tx_height;
 }
 

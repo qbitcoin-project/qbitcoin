@@ -354,5 +354,6 @@ use QBitcoin::Accessors qw(new);
 sub sign_data { $_[0]->{sign_data} }
 sub time      { $_[0]->{time} }
 sub height    { $_[0]->{height} }
+sub continues_best { 1 }
 
 1;
