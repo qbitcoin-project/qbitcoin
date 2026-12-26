@@ -81,6 +81,11 @@ sub receive {
     # Broken compressed content, or it exceeds the limit
     defined($http_request->decoded_content)
         or return $self->response_error("Invalid request body", ERR_INVALID_REQUEST);
+    if (!QBitcoin::Fork->is_child) {
+        # In a worker the request is one the master has let through already
+        my $refused = $self->check_request($http_request);
+        return $refused if defined $refused;
+    }
     if ($self->request_is_read_only($http_request)) {
         if (QBitcoin::Fork->dispatch($self->connection, $request)) {
             # A snapshot worker processes the request, now or when one is free,
@@ -127,6 +132,12 @@ sub process_here {
 # by a forked snapshot worker in parallel with the main loop; see QBitcoin::Fork.
 # Overridden in QBitcoin::REST and QBitcoin::RPC.
 sub request_is_read_only { 0 }
+
+# The checks of the request which do not depend on what it asks for. They are made
+# before its wallet password is checked, so a request refused here is not an attempt
+# to guess the password. Returns undef if the request is accepted, or the result of
+# the (already sent) error response. Overridden in QBitcoin::REST and QBitcoin::RPC.
+sub check_request { undef }
 
 # The response of the snapshot worker to the request of this client
 sub relayed_response {

@@ -49,13 +49,30 @@ sub request_is_read_only {
     return $self->readonly($body->{method}) ? 1 : 0;
 }
 
-sub process_request {
+# See QBitcoin::HTTP::check_request
+sub check_request {
     my $self = shift;
     my ($http_request) = @_;
-    if ($http_request->headers->content_type && lc($http_request->headers->content_type) ne "application/json") {
+    # The client of RPC is the local administrator, and a web page opened in the browser
+    # of the same host is not. A page cannot send this content type to another site
+    # without the permission of that site, so the header is required, not only checked
+    if (lc($http_request->headers->content_type // "") ne "application/json") {
         Warningf("Incorrect content-type: [%s]", $http_request->headers->content_type // "");
         return $self->response_error("Incorrect content-type", ERR_INVALID_REQUEST);
     }
+    # A page served under a name which was then resolved to our address is the same
+    # site for the browser. It is still a page: a browser sets Origin for every request
+    # with a body, and no other client of RPC does
+    if (defined(my $origin = $http_request->header('Origin'))) {
+        Warningf("RPC request of a web page %s from %s", $origin, $self->connection->ip);
+        return $self->response_error("Requests of web pages are not accepted", ERR_INVALID_REQUEST);
+    }
+    return undef;
+}
+
+sub process_request {
+    my $self = shift;
+    my ($http_request) = @_;
     my $body = eval { $JSON->decode($http_request->decoded_content) };
     if (!$body) {
         Warningf("Can't decode json request: [%s]", $http_request->decoded_content // "");

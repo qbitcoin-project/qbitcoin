@@ -19,7 +19,7 @@ use QBitcoin::RPC::Const;
 use QBitcoin::Config;
 use QBitcoin::BlockchainParams;
 use QBitcoin::Log;
-use QBitcoin::IP qw(ip_port_str);
+use QBitcoin::IP qw(ip_port_str parse_addr_port is_ip_literal);
 use QBitcoin::Accessors qw(mk_accessors);
 use QBitcoin::ORM qw(dbh);
 use QBitcoin::Address qw(address_by_hash address_by_pubkey wallet_import_format wif_to_pk wif_decode delegation_import_format pubkeyhash_str pubkeyhash_by_str pubkeyhash_by_pubkey);
@@ -72,6 +72,21 @@ sub request_is_read_only {
     return $http_request->method eq "GET";
 }
 
+# See QBitcoin::HTTP::check_request
+sub check_request {
+    my $self = shift;
+    my ($http_request) = @_;
+    if ($http_request->method eq "POST") {
+        # Required with an empty body too: this content type is what a page of another
+        # site cannot send without our permission, and some requests need no body
+        if (lc($http_request->headers->content_type // "") ne "application/json") {
+            DEBUG_REST && Infof("REST request with invalid Content-Type: %s", $http_request->headers->content_type // "");
+            return $self->http_response(400, "Invalid Content-Type");
+        }
+    }
+    return undef;
+}
+
 sub process_request {
     my $self = shift;
     my ($http_request) = @_;
@@ -81,12 +96,6 @@ sub process_request {
     shift @path if @path && $path[0] eq "";
     return $self->http_response(404, "Unknown request") unless @path;
     DEBUG_REST && Debugf("REST request: /%s", join("/", @path));
-    if ($http_request->method eq "POST" && $http_request->decoded_content) {
-        if (lc($http_request->headers->content_type // "") ne "application/json") {
-            DEBUG_REST && Infof("REST request with invalid Content-Type: %s", $http_request->headers->content_type // "");
-            return $self->http_response(400, "Invalid Content-Type");
-        }
-    }
     if ($path[0] eq "api") {
         $self->cors(1);
         shift @path; # remove "api"
@@ -1132,7 +1141,8 @@ sub is_local {
 # Returns undef if the request is allowed, or an (already sent) error response otherwise.
 # - If a wallet password is configured, require HTTP Basic auth (the username is
 #   ignored, only the password is checked) and allow the request from any address.
-# - If no password is configured, keep the historical localhost-only restriction.
+# - If no password is configured, keep the historical localhost-only restriction:
+#   the request has come to the loopback address and names it, see local_host_name().
 sub check_access {
     my $self = shift;
     my ($http_request) = @_;
@@ -1164,7 +1174,19 @@ sub check_access {
         }
         return $self->http_auth_required;
     }
-    return $self->is_local ? undef : $self->http_response(403, "Forbidden");
+    return $self->is_local && local_host_name($http_request) ? undef : $self->http_response(403, "Forbidden");
+}
+
+# The Host header is the name the browser has resolved to get here. A page of another
+# site whose name was then resolved to our address is the same site for the browser,
+# and only this name tells it from the local user: he comes by "localhost" or by
+# a loopback address. A request without the header is not from a browser
+sub local_host_name {
+    my ($http_request) = @_;
+    my $host = $http_request->header('Host') // return 1;
+    my ($name) = parse_addr_port($host);
+    return 1 if lc($name // "") eq "localhost";
+    return is_ip_literal($name) && ($name eq "::1" || $name =~ /^127\./) ? 1 : 0;
 }
 
 sub http_auth_required {
