@@ -36,18 +36,22 @@ sub choose_for_block {
     # for the block in the current timeslot built on top (see QBitcoin::Generate).
     my @mempool;
     if (!$branch_only) {
-        @mempool =
-            grep { defined($_->min_tx_block_height) && $_->min_tx_block_height <= $block_height &&
-                   defined($_->min_tx_time) && $_->min_tx_time <= $block_time }
-                QBitcoin::Transaction->mempool_list();
-        Debugf("Mempool: %s", join(',', map { $_->hash_str } @mempool)) if @mempool;
+        @mempool = QBitcoin::Transaction->mempool_list();
     }
     if ($block_height) {
         for (my $block = $prev_block->next_block; $block; $block = $block->next_block) {
             push @mempool, grep { $_->fee >= 0 } @{$block->transactions};
         }
     }
+    # The locks as the block validation checks them (Transaction::valid_for_block). For the
+    # transactions of the branch too: a block above the one being built may hold a transaction
+    # locked until its own height or time, and our block with it would be invalid
+    @mempool = grep {
+        defined($_->min_tx_block_height) && $_->min_tx_block_height <= $block_height &&
+            defined($_->min_tx_time) && $_->min_tx_time <= $block_time
+    } @mempool;
     return () unless @mempool;
+    Debugf("Mempool: %s", join(',', map { $_->hash_str } @mempool));
     if (!$can_consume) {
         @mempool = grep { $_->fee == 0 || $_->coins_created } @mempool;
     }
@@ -143,6 +147,13 @@ sub choose_for_block {
             push @keys, $key;
             my $ph = $txo->tx_in;
             if ($cand{$ph}) {
+                if ($in->{min_rel_time} || $in->{min_rel_block_height}) {
+                    # A relative lock counts from the block of the parent, and the parent would
+                    # be in this very block. The lock has passed above by the block the parent
+                    # is in now, a block of the branch which this one replaces
+                    $dead{$hash} = 1;
+                    next CAND;
+                }
                 push @parents, $ph unless $is_parent{$ph}++;
                 next;
             }
