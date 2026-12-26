@@ -775,11 +775,16 @@ sub serialize_input_noscript {
     return $in->{txo}->tx_in . varint($in->{txo}->num) . serialize_siglist([]) . varstr("");
 }
 
+# The size of an input is the budget of its script (QBitcoin::Script::script_eval), so the siglist and
+# the redeem script are limited here as in validate(): a transaction may get no validate() before its
+# scripts are run, as a stake in slashing evidence (QBitcoin::Slashing::verify)
 sub deserialize_siglist {
     my $data = shift;
+    my $start_index = $data->index;
     my $num = $data->get_varint() // return undef;
     $num <= MAX_SIGLIST_SIZE or return undef;
     my @siglist = map { $data->get_string() // return undef } 1 .. $num;
+    $data->index - $start_index <= MAX_SIGLIST_SIZE or return undef;
     return \@siglist;
 }
 
@@ -790,6 +795,7 @@ sub deserialize_input {
     $num < MAX_OUTPUTS_PER_TX or return undef;
     my $siglist = deserialize_siglist($data) // return undef;
     my $redeem_script = $data->get_string() // return undef;
+    length($redeem_script) <= MAX_REDEEM_SCRIPT_SIZE or return undef;
     return {
         tx_out        => $tx_out,
         num           => $num,
