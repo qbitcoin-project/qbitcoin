@@ -139,9 +139,10 @@ sub validate {
             # branch is, so we never select it (and drop it if already best). Unless the
             # slashing tx can not be included in a block instead of this one: its stake is
             # too light to win a block (see QBitcoin::Block::slashing_weight_ok).
-            my $slashing = !skip_scripts() && QBitcoin::Slashing->is_banned_stake($transaction, timeslot($block->time));
-            if ($slashing) {
-                # A slashing tx which is not in the memory was confirmed and stored
+            my @slashing = skip_scripts() ? () : QBitcoin::Slashing->is_banned_stake($transaction, timeslot($block->time));
+            foreach my $slashing (@slashing) {
+                # A slashing tx which is not in the memory was confirmed and stored: the ban
+                # of a dropped one is removed with it (QBitcoin::Slashing::unban_tx)
                 my $slashing_tx = QBitcoin::Transaction->get($slashing);
                 if (!$slashing_tx || $block->slashable($slashing_tx)) {
                     return "Stake transaction " . $transaction->hash_str . " is equivocated (slashed); block invalid";

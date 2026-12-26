@@ -86,7 +86,16 @@ my $MAX_SLOT = 0;
 # The block is rejected or dropped only while the slashing tx may be included in a block
 # built instead of it (QBitcoin::Block::slashable): a stake too light to win a block is
 # not slashed, so its block must not be lost either.
-my %BANNED;    # $utxo_key => { timeslot => $T, txo => $txo, tx => $slashing_tx_hash }
+# A record is the hash of the slashing tx for the output and the timeslot of its evidence:
+# an output may have records for several timeslots, and several slashing txs for one of
+# them. Only the keys and the hashes are kept, never the txo: the txo of a record would
+# stay in the %TXO cache after its transactions are gone (see %SEEN above), and the inputs
+# are taken from the slashing tx when they are needed.
+# A record lives while we hold the evidence. It is removed with a slashing tx which is
+# dropped unconfirmed (unban_tx), and by the timeslot, with the watched stakes (observe).
+# So a record of a slashing tx which is not in the memory means that the tx was confirmed
+# in the best branch, stored and freed.
+my %BANNED;    # $timeslot => { $utxo_key => { $slashing_tx_hash => 1 } }
 
 # --- (de)serialization -----------------------------------------------------
 
@@ -359,8 +368,8 @@ sub observe {
         foreach my $s (keys %SEEN) {
             delete $SEEN{$s} if $s < $cutoff;
         }
-        foreach my $key (keys %BANNED) {
-            delete $BANNED{$key} if $BANNED{$key}->{timeslot} < $cutoff;
+        foreach my $s (keys %BANNED) {
+            delete $BANNED{$s} if $s < $cutoff;
         }
     }
     my $slot = $SEEN{$timeslot} //= {};
@@ -449,6 +458,8 @@ sub _detached_txo {
 # Mark the stake(s) punished by a (valid) slashing tx as equivocated. Called whenever a
 # slashing tx is accepted (built locally or received): from then on any block whose
 # stake spends one of these UTXOs in that timeslot is invalid.
+# The timeslot of the evidence is any number a peer wrote there, it says nothing about the
+# time: the watch list is cleaned up by the timeslots of validated blocks only (observe).
 sub ban_from_tx {
     my $class = shift;
     my ($tx) = @_;
@@ -456,27 +467,44 @@ sub ban_from_tx {
         or return;
     my $timeslot = $ev->proofs->[0]{timeslot};
     foreach my $in (@{$tx->in}) {
-        $BANNED{$in->{txo}->key} = { timeslot => $timeslot, txo => $in->{txo}, tx => $tx->hash };
-    }
-    if ($timeslot > $MAX_SLOT) {
-        $MAX_SLOT = $timeslot;
+        $BANNED{$timeslot}->{$in->{txo}->key}->{$tx->hash} = 1;
     }
 }
 
+# The slashing tx is dropped unconfirmed (Transaction::drop): we do not hold the evidence
+# any more, so the stakes it punished are not banned by it.
+sub unban_tx {
+    my $class = shift;
+    my ($tx) = @_;
+    my $ev = $tx->slashing
+        or return;
+    my $timeslot = $ev->proofs->[0]{timeslot};
+    my $slot = $BANNED{$timeslot}
+        or return;
+    foreach my $key (map { $_->{txo}->key } @{$tx->in}) {
+        my $banned_by = $slot->{$key}
+            or next;
+        delete $banned_by->{$tx->hash};
+        delete $slot->{$key} if !%$banned_by;
+    }
+    delete $BANNED{$timeslot} if !%$slot;
+}
+
 # Is this stake one we hold equivocation evidence for at the given timeslot? Returns the
-# hash of the slashing transaction then. Used by block validation to reject a block built
-# on an equivocated stake.
+# hashes of the slashing transactions then, for all the inputs of the stake: the block
+# validation rejects a block built on an equivocated stake if any of them can be included
+# instead of the block.
 sub is_banned_stake {
     my $class = shift;
     my ($stake, $timeslot) = @_;
+    my @banned_by; # an array, so it is the number of the transactions in scalar context
     $stake && $stake->is_stake
-        or return 0;
-    foreach my $in (@{$stake->in}) {
-        my $b = $BANNED{$in->{txo}->key}
-            or next;
-        return $b->{tx} if $b->{timeslot} == $timeslot;
-    }
-    return 0;
+        or return @banned_by;
+    my $slot = $BANNED{$timeslot}
+        or return @banned_by;
+    my %banned_by = map { %{$slot->{$_->{txo}->key} // {}} } @{$stake->in};
+    @banned_by = keys %banned_by;
+    return @banned_by;
 }
 
 # The height of the best-branch block whose stake is the equivocated one spending this
@@ -508,17 +536,22 @@ sub _equivocated_height {
 sub banned_height_in_best {
     my $class = shift;
     my $min;
-    foreach my $key (keys %BANNED) {
-        my $b = $BANNED{$key};
-        my $txo = $b->{txo}
-            or next;
-        my $h = _equivocated_height($txo, $b->{timeslot})
-            // next;
-        # Do not drop a block the slashing tx can not be included instead of
-        my $block = QBitcoin::Block->best_block($h);
-        my $tx = QBitcoin::Transaction->get($b->{tx});
-        next if $block && $tx && !$block->slashable($tx);
-        $min = $h if !defined($min) || $h < $min;
+    foreach my $timeslot (keys %BANNED) {
+        my %banned_by = map { %$_ } values %{$BANNED{$timeslot}};
+        foreach my $hash (keys %banned_by) {
+            # A slashing tx which is not in the memory is confirmed and stored: it spends
+            # these outputs in the best branch itself, there is no block to drop for it
+            my $tx = QBitcoin::Transaction->get($hash)
+                or next;
+            foreach my $in (@{$tx->in}) {
+                my $h = _equivocated_height($in->{txo}, $timeslot)
+                    // next;
+                # Do not drop a block the slashing tx can not be included instead of
+                my $block = QBitcoin::Block->best_block($h);
+                next if $block && !$block->slashable($tx);
+                $min = $h if !defined($min) || $h < $min;
+            }
+        }
     }
     return $min;
 }

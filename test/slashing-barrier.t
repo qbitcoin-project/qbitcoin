@@ -174,6 +174,7 @@ my %value = (
     b500  => 46812,   # weight 500 there
     light => 20000,   # weight 305..336 now, 244 in the block 8
     late  => 40000,   # weight 610..671 now, but 488 in the block 8
+    lateh => 10 * $U, # the next input after "late" in a stake of both, heavy enough for the block 8
     heavy => 10 * $U, # weight 9000 in the block 9
 );
 my @names = sort keys %value;
@@ -255,6 +256,13 @@ QBitcoin::Transaction->cleanup_mempool();
 ok(!in_mempool($tx_light), "and the slashing tx is dropped: it can not be included");
 ok(in_mempool($tx499), "the one which can be included is not");
 
+# The stake is banned while we hold the slashing tx: the ban is gone with the dropped one.
+# The block is lighter than the best one, so it is validated only
+my $stake_light = stake($coin{light}, block_time(8));
+ok(!QBitcoin::Slashing->is_banned_stake($stake_light, block_time(8)), "the stake it punished is not banned any more");
+is(send_block(8, "d8", "a7", 110, $stake_light), 0, "and a block of this stake is not rejected");
+is(best_height(), 7, "the best block is the same");
+
 # --- the ban -------------------------------------------------------------------
 
 # The slashing tx is heavy enough for the next block now, but not for a block of the
@@ -264,6 +272,21 @@ send_raw_tx($tx_late);
 ok(in_mempool($tx_late), "slashing tx is accepted while its outputs are unspent and heavy enough now");
 my $stake8 = stake($coin{late}, block_time(8));
 ok(QBitcoin::Slashing->is_banned_stake($stake8, block_time(8)), "we hold the evidence against the stake");
+
+# A stake is banned by each of its inputs: the slashing tx of the first one is too light
+# for this block, but the one of another input is not
+my $tx_lateh = slashing($coin{lateh}, block_time(8));
+send_raw_tx($tx_lateh);
+ok(in_mempool($tx_lateh), "slashing tx of a heavy output for the same timeslot is accepted");
+my $reward8 = QBitcoin::Block->reward(QBitcoin::Block->best_block, 0, block_time(8));
+my $stake_both = finish_tx(QBitcoin::Transaction->new(
+    in      => [ map +{ txo => $_, siglist => [] }, @coin{qw(late lateh)} ],
+    out     => [ new_out($coin{late}->value + $coin{lateh}->value + $reward8) ],
+    fee     => -$reward8,
+    tx_type => TX_TYPE_STAKE,
+));
+is($stake_both->in->[0]->{txo}->key, $coin{late}->key, "the output of the light slashing tx is the first input of a stake");
+isnt(send_block(8, "e8", "a7", 110, $stake_both), 0, "block of this stake is rejected: the slashing tx of its other input can replace it");
 is(send_block(8, "a8", "a7", 130, $stake8), 0, "block of the stake is accepted: the slashing tx could not replace it");
 is(best_height(), 8, "it is the best block");
 is(QBitcoin::Slashing->banned_height_in_best(), undef, "and it is not dropped from the best branch");

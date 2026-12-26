@@ -199,6 +199,7 @@ is(QBitcoin::Slashing->banned_height_in_best(), undef,
     my $s1   = make_stake([$coin], "\x66" x 32, "\xd1" x 32);
     my $s2   = make_stake([$coin], "\x77" x 32, "\xd2" x 32);
     my $sl   = QBitcoin::Slashing->new_tx($s1, $s2);
+    $sl->add_to_cache; # the ban is of a slashing tx we hold
     QBitcoin::Slashing->ban_from_tx($sl);
     # simulate the equivocating stake confirmed at height 5 in the best branch (a stake
     # is confirmed in the block it signed, so its block_time is in the banned timeslot)

@@ -125,6 +125,7 @@ ok(!QBitcoin::Generate::_have_weight_tx(), "a slashing tx that can not be includ
         make_stake([$coin], "\x66" x 32, "\xd1" x 32),
         make_stake([$coin], "\x77" x 32, "\xd2" x 32),
     );
+    $sl->add_to_cache; # the ban is of a slashing tx we hold
     QBitcoin::Slashing->ban_from_tx($sl);
     my $stake = QBitcoin::Transaction->new(
         in => [], out => [], tx_type => TX_TYPE_STAKE, fee => -1, hash => pack("H*", "99" x 32),

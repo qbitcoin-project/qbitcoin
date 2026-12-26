@@ -423,6 +423,8 @@ sub drop {
                 }
             }
         }
+        # The stake is banned while we hold the slashing transaction
+        QBitcoin::Slashing->unban_tx($self) if $self->is_slashing;
         $self->delete_from_cache;
     }
     return 1;
