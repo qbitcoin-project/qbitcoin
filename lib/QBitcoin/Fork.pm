@@ -38,8 +38,7 @@ use QBitcoin::ORM qw(db_pool_take db_pool_loaned db_pool_release db_pool_returne
 use QBitcoin::ConnectionList;
 use QBitcoin::Password::Throttle qw(throttle_key throttle_failure throttle_success);
 
-use constant MAX_FORK_CHILDREN => 8;
-use constant SNAPSHOT_MAX_AGE  => 1; # sec
+use constant SNAPSHOT_MAX_AGE => 1; # sec
 
 # Flags of a worker's response
 use constant {
@@ -203,19 +202,21 @@ sub _assign {
 
 # The requests wait for a free worker in the order they came, but a client with many
 # requests does not hold the others: the clients are served in turn, one request each.
+# The client is the one the request has come from, and for a request passed by a local
+# proxy it is the client of the proxy, see QBitcoin::HTTP::request_client_addr().
 # The queue has no limit of its own: each request in it holds a client connection,
 # and the number of those is limited
 sub _enqueue {
     my ($connection, $request) = @_;
 
     _queue_prune();
-    my $key = throttle_key($connection->addr);
+    my $key = throttle_key($connection->protocol->client_addr);
     push @QUEUE_ORDER, $key unless $QUEUE{$key};
     my $entry = { request => $request };
     weaken($entry->{client} = $connection);
     push @{$QUEUE{$key}}, $entry;
-    Debugf("All the request handlers are busy, request from %s:%u waits (%u in the queue)",
-        $connection->ip, $connection->port, queued());
+    Debugf("All the request handlers are busy, request from %s waits (%u in the queue)",
+        $connection->protocol->client_ip, queued());
     return;
 }
 

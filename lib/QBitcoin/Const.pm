@@ -78,7 +78,11 @@ use constant QBITCOIN_CONST => {
     MAX_IN_CONNECTIONS      => 8,
     MAX_IN_CONNECTIONS_PER_IP => 4, # several nodes may share one IP (NAT); duplicates are detected by version nonce
     MAX_RPC_CONNECTIONS     => 10,
-    MAX_REST_CONNECTIONS    => 10,
+    # More than the snapshot workers: a request over their number waits for a free worker
+    # in the queue, where the clients are served in turn (see QBitcoin::Fork), and one over
+    # the number of the connections is refused whoever it is from
+    MAX_REST_CONNECTIONS    => 16,
+    MAX_FORK_CHILDREN       => 8, # snapshot workers for read-only rpc and rest requests
     MAX_ADDRESSES_PER_REQUEST => 20, # for a rest request about a list of addresses
     MAX_ADDR_PEERS          => 50,
     ANNOUNCE_MAX_FAILS      => 3, # do not announce peers with this many failed connects since last success
