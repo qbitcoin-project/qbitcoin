@@ -403,21 +403,33 @@ sub _add_token_data {
     }
 }
 
+# Unspent outputs of the address: stored, of the blocks in memory and of the mempool.
+# The result feeds the node's own structures (the wallet utxo and the txo cache, see
+# Generate::load_address_utxo) as well as the API, so each output is described the same
+# way wherever it is taken from, with its raw data; an output loaded without its data
+# breaks the hash of its transaction.
+# The stored outputs are cut to $limit (MAX_TXO_PER_ADDRESS by default), those of the
+# largest value are kept: outputs which cost nothing to send must not displace the coins.
+# $limit 0 is for all the outputs.
 sub get_address_utxo {
     my ($address, $limit) = @_;
     my $scripthash = eval { scripthash_by_address($address) }
         or return ();
+    $limit //= MAX_TXO_PER_ADDRESS;
     my %txo_chain;
     my $txo_cnt = 0;
     if (my $script = QBitcoin::RedeemScript->find(hash => $scripthash)) {
         my %token_hash;
-        foreach my $txo (dbh->selectall_array("SELECT tx_in.hash, num, value, tx_in.block_height, tx_in.block_pos, tx_in.tx_type, tx_in.id, tx_in.token_id, data FROM `" . QBitcoin::TXO->TABLE . "` JOIN `" . QBitcoin::Transaction->TABLE . "` tx_in ON (tx_in = tx_in.id) WHERE tx_out IS NULL AND scripthash = ? ORDER BY tx_in.block_height DESC, tx_in.block_pos DESC LIMIT ?", undef, $script->id, $limit // MAX_TXO_PER_ADDRESS)) {
+        my $sql = "SELECT tx_in.hash, num, value, tx_in.block_height, tx_in.block_pos, tx_in.tx_type, tx_in.id, tx_in.token_id, data FROM `" . QBitcoin::TXO->TABLE . "` JOIN `" . QBitcoin::Transaction->TABLE . "` tx_in ON (tx_in = tx_in.id) WHERE tx_out IS NULL AND scripthash = ?";
+        $sql .= " ORDER BY value DESC, tx_in.id DESC, num DESC LIMIT ?" if $limit;
+        foreach my $txo (dbh->selectall_array($sql, undef, $script->id, $limit ? ($limit) : ())) {
             my $utxo = {
                 value        => $txo->[2],
                 block_height => $txo->[3],
                 block_pos    => $txo->[4],
                 tx_type      => TX_TYPES_NAMES->[$txo->[5]],
             };
+            $utxo->{data} = $txo->[8] if defined $txo->[8];
             if (is_tokens_type($txo->[5])) {
                 if ($txo->[7]) {
                     if (!exists $token_hash{$txo->[7]}) {
@@ -431,14 +443,11 @@ sub get_address_utxo {
                 }
                 _add_token_data($utxo, $txo->[8]);
             }
-            elsif (defined($txo->[8]) && length($txo->[8]) > 0) {
-                $utxo->{data} = $txo->[8];
-            }
             $txo_chain{$txo->[0]}->[$txo->[1]] = $utxo;
             $txo_cnt++;
         }
-        if (!defined($limit) && $txo_cnt >= MAX_TXO_PER_ADDRESS) {
-            Infof("Too many UTXO for address %s", $address);
+        if ($limit && $txo_cnt >= $limit) {
+            Infof("Too many UTXO for address %s, %u of the largest value are taken", $address, $limit);
         }
     }
     for (my $height = QBitcoin::Block->max_db_height + 1; $height <= (QBitcoin::Block->blockchain_height // -1); $height++) {

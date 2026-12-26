@@ -49,7 +49,8 @@ sub load_address_utxo {
         : $my_address->can('staked') && $my_address->staked ? QBitcoin::Wallet::UTXO::UTXO_STAKED
         : QBitcoin::Wallet::UTXO::UTXO_MY;
     my $scripthash = $my_address->scripthash;
-    my $chain_utxo = get_address_utxo($my_address->address, 1000);
+    # All the outputs, as they are tracked when confirmed while the node runs
+    my $chain_utxo = get_address_utxo($my_address->address, 0);
     foreach my $txid (keys %$chain_utxo) {
         for (my $vout = @{$chain_utxo->{$txid}}-1; $vout >= 0; $vout--) {
             my $utxo_data = $chain_utxo->{$txid}->[$vout] // next;
