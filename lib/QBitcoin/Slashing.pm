@@ -255,15 +255,17 @@ sub new_tx {
 
 # The stake transaction of a proof as it is serialized there: its inputs only refer to
 # the outputs they spend (in_raw). Undef if the proof carries no stake transaction.
+# Only a stake is parsed, so its type is checked first: a slashing transaction here would
+# carry proofs of its own, with the transactions to parse in them, and so on.
 sub _stake {
     my ($p) = @_;
+    substr($p->{raw}, 0, 1) eq pack("c", TX_TYPE_STAKE)
+        or return undef;
     my $data = Bitcoin::Serialized->new($p->{raw});
     my $stake = QBitcoin::Transaction->deserialize($data)
         or return undef;
     $data->length == 0
         or return undef; # trailing garbage
-    $stake->is_stake
-        or return undef;
     return $stake;
 }
 
