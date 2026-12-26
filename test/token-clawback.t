@@ -302,6 +302,10 @@ foreach my $tx ($partial, $full, $confirm[-1]) {
     my $stored = QBitcoin::Transaction->get_by_hash($tx->hash);
     ok($stored && $stored->is_clawback, "Clawback loaded from the database");
     is($stored && $stored->serialize, $tx->serialize, "The loaded clawback is serialized the same way");
+    # The script of the first owner is revealed by the spend of the rest of the tokens
+    my @clawed = grep { !@{$_->{siglist}} } @{$stored->in};
+    ok(@clawed && !grep({ defined $_->{txo}->redeem_script } @clawed), "Its clawed back inputs are loaded without the scripts");
+    ok(!grep({ @{$_->{siglist}} && !defined $_->{txo}->redeem_script } @{$stored->in}), "Its inputs with signatures are loaded with the scripts");
 }
 
 done_testing();

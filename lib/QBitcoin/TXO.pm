@@ -117,12 +117,18 @@ sub new_saved {
     }
 }
 
+# A txo takes its redeem script only from an input which carries it: from the transaction
+# which spends it (set_redeem_script) or, for an input of a stored transaction, from the
+# database (load_stored_inputs). The script revealed by a spend of another output of the
+# same address is not loaded with a txo: a script is up to MAX_REDEEM_SCRIPT_SIZE, and
+# a copy of it for each of the loaded outputs is not limited by the size of any transaction
+
 # For new transaction load list of its input txo
 sub load {
     my $class = shift;
     my (@in) = @_;
     # TODO: move this to QBitcoin::ORM
-    my $sql = "SELECT value, num, tx_in.hash AS tx_in, tx_out.hash AS tx_out, CASE WHEN tx_in.tx_type IN (" . join(",", @{&TOKENS_TX_TYPES}) . ") THEN IFNULL(tx_token.hash, tx_in.hash) ELSE NULL END as token_hash, siglist, s.hash as scripthash, s.script as redeem_script, data";
+    my $sql = "SELECT value, num, tx_in.hash AS tx_in, tx_out.hash AS tx_out, CASE WHEN tx_in.tx_type IN (" . join(",", @{&TOKENS_TX_TYPES}) . ") THEN IFNULL(tx_token.hash, tx_in.hash) ELSE NULL END as token_hash, siglist, s.hash as scripthash, data";
     $sql .= " FROM `" . $class->TABLE . "` AS t JOIN `" . QBitcoin::RedeemScript->TABLE . "` AS s ON (t.scripthash = s.id)";
     $sql .= " JOIN `" . TRANSACTION_TABLE . "` AS tx_in ON (tx_in.id = t.tx_in)";
     $sql .= " LEFT JOIN `" . TRANSACTION_TABLE . "` AS tx_out ON (tx_out.id = t.tx_out)";
@@ -201,9 +207,15 @@ sub store_spend {
 # Load all inputs for stored transaction after load from database
 sub load_stored_inputs {
     my $class = shift;
-    my ($tx_id, $tx_hash) = @_;
+    my ($tx_id, $tx_hash, $tx_type) = @_;
+    # The script is loaded for the inputs serialized with it, so the loaded scripts fit the size
+    # of the transaction. The inputs of a slashing and the clawed back inputs of a clawback
+    # (the ones with an empty siglist, see is_clawback_input) are spent without their scripts
+    my $script = $tx_type == TX_TYPE_SLASHING ? "NULL"
+        : $tx_type == TX_TYPE_TOKENS_CLAWBACK ? "CASE WHEN t.siglist = UNHEX('00') THEN NULL ELSE s.script END"
+        : "s.script";
     # TODO: move this to QBitcoin::ORM
-    my $sql = "SELECT value, num, tx_in.hash AS tx_in, siglist, CASE WHEN tx_in.tx_type IN (" . join(",", @{&TOKENS_TX_TYPES}) . ") THEN IFNULL(tx_token.hash, tx_in.hash) ELSE NULL END as token_hash, s.hash as scripthash, s.script as redeem_script, data";
+    my $sql = "SELECT value, num, tx_in.hash AS tx_in, siglist, CASE WHEN tx_in.tx_type IN (" . join(",", @{&TOKENS_TX_TYPES}) . ") THEN IFNULL(tx_token.hash, tx_in.hash) ELSE NULL END as token_hash, s.hash as scripthash, $script as redeem_script, data";
     $sql .= " FROM `" . $class->TABLE . "` AS t JOIN `" . QBitcoin::RedeemScript->TABLE . "` AS s ON (t.scripthash = s.id)";
     $sql .= " JOIN `" . TRANSACTION_TABLE . "` AS tx_in ON (tx_in.id = t.tx_in)";
     $sql .= " LEFT JOIN `" . TRANSACTION_TABLE . "` AS tx_token ON (tx_token.id = tx_in.token_id)";
@@ -215,6 +227,8 @@ sub load_stored_inputs {
     while (my $hash = $sth->fetchrow_hashref()) {
         $hash->{tx_out} = $tx_hash;
         my $txo = $class->new_saved($hash);
+        # A txo already in the memory was loaded as an output, without the script
+        $txo->{redeem_script} //= $hash->{redeem_script} if defined $hash->{redeem_script};
         $txo->tx_out && $txo->tx_out eq $tx_hash
             or die sprintf("Cached txo %s:%u has no tx_out %s\n", $txo->tx_in_str, $txo->num, unpack("H*", substr($tx_hash, 0, 4)));
         push @txo, $txo;
@@ -228,7 +242,7 @@ sub load_stored_outputs {
     my $class = shift;
     my ($tx_id, $tx_hash) = @_;
     # TODO: move this to QBitcoin::ORM
-    my $sql = "SELECT value, num, tx_out.hash AS tx_out, siglist, s.hash as scripthash, s.script as redeem_script, data";
+    my $sql = "SELECT value, num, tx_out.hash AS tx_out, siglist, s.hash as scripthash, data";
     $sql .= " FROM `" . $class->TABLE . "` AS t JOIN `" . QBitcoin::RedeemScript->TABLE . "` AS s ON (t.scripthash = s.id)";
     $sql .= " LEFT JOIN `" . TRANSACTION_TABLE . "` AS tx_out ON (tx_out.id = t.tx_out)";
     $sql .= " WHERE tx_in = ? ORDER BY num";
@@ -252,7 +266,7 @@ sub load_unspent_by_data_length {
     my $class = shift;
     my (@length) = @_;
     @length or return ();
-    my $sql = "SELECT value, num, tx_in.hash AS tx_in, s.hash as scripthash, s.script as redeem_script, data";
+    my $sql = "SELECT value, num, tx_in.hash AS tx_in, s.hash as scripthash, data";
     $sql .= " FROM `" . $class->TABLE . "` AS t JOIN `" . QBitcoin::RedeemScript->TABLE . "` AS s ON (t.scripthash = s.id)";
     $sql .= " JOIN `" . TRANSACTION_TABLE . "` AS tx_in ON (tx_in.id = t.tx_in)";
     # Literals, not placeholders: DBD::SQLite binds a placeholder as text, and
@@ -274,9 +288,9 @@ sub load_unspent_by_data_length {
 sub pre_load {
     my $class = shift;
     my ($attr) = @_;
-    # load tx_in, tx_out as hashes; scripthash and redeem_script as data instead of id
+    # load tx_in, tx_out as hashes; scripthash as data instead of id
     # TODO: move this to QBitcoin::ORM
-    my $sql = "SELECT value, num, tx_in.hash AS tx_in, s.hash as scripthash, s.script as redeem_script, data";
+    my $sql = "SELECT value, num, tx_in.hash AS tx_in, s.hash as scripthash, data";
     $sql .= ", tx_out.hash AS tx_out" if $attr->{tx_out};
     $sql .= ", IFNULL(tx_token.hash, tx_in.hash) AS token_hash" if is_tokens_type($attr->{tx_type});
     $sql .= " FROM `" . $class->TABLE . "` AS t JOIN `" . QBitcoin::RedeemScript->TABLE . "` s ON (t.scripthash = s.id)";
@@ -291,7 +305,6 @@ sub pre_load {
         $attr->{tx_out}        = $hash->{tx_out} if $attr->{tx_out};
         $attr->{token_hash}    = $hash->{token_hash} if is_tokens_type($attr->{tx_type});
         $attr->{scripthash}    = $hash->{scripthash};
-        $attr->{redeem_script} = $hash->{redeem_script};
         $attr->{data}          = $hash->{data};
     }
     return $attr;

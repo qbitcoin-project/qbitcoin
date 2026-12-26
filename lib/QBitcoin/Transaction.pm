@@ -1484,7 +1484,7 @@ sub pre_load {
             $attr->{in} = [];
         }
         else {
-            my @in_txo = QBitcoin::TXO->load_stored_inputs($attr->{id}, $attr->{hash});
+            my @in_txo = QBitcoin::TXO->load_stored_inputs($attr->{id}, $attr->{hash}, $attr->{tx_type});
             my @inputs;
             foreach my $txo (@in_txo) {
                 push @inputs, {
