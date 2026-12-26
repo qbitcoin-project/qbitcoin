@@ -391,31 +391,31 @@ sub _obstructed {
 # package contains a conflict or a dead ancestor and the root is dead for good.
 sub _pkg_dfs {
     my ($hash, $ctx, $graph, $depth) = @_;
-    return 1 if $ctx->{seen}{$hash}++;
-    return 1 if $graph->{in_block}{$hash};
+    return 1 if $ctx->{seen}->{$hash}++;
+    return 1 if $graph->{in_block}->{$hash};
     if ($depth > MAX_PACKAGE_TX) {
         $ctx->{capped} = 1;
         return 0;
     }
     # A transaction which conflicts with a selected one is dead, never includable
-    return 0 if $graph->{dead}{$hash};
-    if ($depth && $graph->{capped}{$hash}) {
+    return 0 if $graph->{dead}->{$hash};
+    if ($depth && $graph->{capped}->{$hash}) {
         # The ancestor has too many ancestors itself, and all of them are ours
         $ctx->{capped} = 1;
         return 0;
     }
-    if (my $contested = $graph->{contested}{$hash}) {
+    if (my $contested = $graph->{contested}->{$hash}) {
         foreach my $key (@$contested) {
             # two members of the package spend the same output; the root needs both,
             # so it is dead, but each member may be valid in another package
-            return 0 if $ctx->{pkg_spent}{$key}++;
+            return 0 if $ctx->{pkg_spent}->{$key}++;
         }
     }
-    foreach my $parent (@{$graph->{parents}{$hash}}) {
+    foreach my $parent (@{$graph->{parents}->{$hash}}) {
         _pkg_dfs($parent, $ctx, $graph, $depth + 1)
             or return 0;
     }
-    my $tx = $graph->{cand}{$hash};
+    my $tx = $graph->{cand}->{$hash};
     push @{$ctx->{order}}, $hash;
     $ctx->{fee}  += $tx->fee;
     $ctx->{size} += $tx->size;

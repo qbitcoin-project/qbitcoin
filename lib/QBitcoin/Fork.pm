@@ -55,7 +55,7 @@ use constant {
 };
 
 use constant RESPONSE_HEADER_LEN => 5; # length, flags
-use constant READ_CHUNK_SIZE      => 256*1024;
+use constant READ_CHUNK_SIZE     => 256*1024;
 use constant SHUTDOWN_WAIT       => 1; # sec
 
 my @LISTEN_SOCKETS;
