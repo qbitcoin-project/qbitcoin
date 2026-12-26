@@ -36,6 +36,8 @@ use QBitcoin::Config;
 use QBitcoin::Log;
 use QBitcoin::ORM qw(db_pool_take db_pool_loaned db_pool_release db_pool_returned db_pool_maintain db_pool_close reset_dbh_after_fork disconnect_dbh db_snapshot_begin db_snapshot_end);
 use QBitcoin::ConnectionList;
+use QBitcoin::Block;
+use QBitcoin::ProtocolState qw(blockchain_synced mempool_synced);
 use QBitcoin::Password::Throttle qw(throttle_key throttle_failure throttle_success);
 
 use constant SNAPSHOT_MAX_AGE => 1; # sec
@@ -74,7 +76,6 @@ my %WORKER_CALLBACKS; # pid => function to call when the child has exited, for a
 my $IS_CHILD = 0;
 my $PASSWORD_CHECKED = 0; # RESPONSE_AUTH_* flag of the request being processed
 my $REQUEST_FAILED = 0;
-my $STATE_SIGNATURE = sub { "" };
 my $LOCAL_STATE = 0;
 
 sub is_child { $IS_CHILD }
@@ -122,14 +123,26 @@ sub register_listen_socket {
     push @LISTEN_SOCKETS, grep { defined } @_;
 }
 
-# The caller sets a function which returns a string describing the state of the node
-# the read-only requests are answered from; a snapshot serves requests only while this
-# string is the same as it was at the fork. It is a function and not a notification
-# from the places which change the state, so this module does not depend on the modules
-# keeping the state and a new place which changes it cannot be forgotten.
+# The state the read-only RPC/REST requests are answered from: a snapshot worker serves
+# requests only while this is the same as it was at its fork. It is computed and not
+# notified by the places which change the state, so a new such place cannot be forgotten.
+# The best branch covers a new block and a reorganization. The stored height is not a
+# part of the best branch but is no less important: Block->store() moves a block from
+# the memory to the database, and a worker which still has it in its memory would count
+# it twice. The mempool is deliberately not here: a transaction received from a peer
+# a moment later is not different from one which is not in the snapshot yet, and the
+# age limit of a snapshot bounds this delay; a transaction sent by our own client
+# is another matter, see QBitcoin::HTTP::receive. What is not seen here is counted
+# by state_changed()
 sub state_signature {
-    my $class = shift;
-    ($STATE_SIGNATURE) = @_;
+    my $best_block = QBitcoin::Block->best_block;
+    return join(":",
+        $best_block ? unpack("H*", $best_block->hash) : "",
+        QBitcoin::Block->max_db_height,
+        blockchain_synced() ? 1 : 0,
+        mempool_synced() ? 1 : 0,
+        $LOCAL_STATE,
+    );
 }
 
 # The master has processed a request itself or has changed its state in some other way
@@ -143,10 +156,6 @@ sub state_changed {
     $LOCAL_STATE++;
     _retire_stale();
     return;
-}
-
-sub _signature {
-    return $STATE_SIGNATURE->() . ":" . $LOCAL_STATE;
 }
 
 # Hand the request over to a snapshot worker. Returns true if a worker has taken it or
@@ -276,7 +285,7 @@ sub _start_worker {
         Warningf("Cannot create socket pair for request handler: %s", $!);
         return undef;
     }
-    my $signature = _signature();
+    my $signature = state_signature();
     # Reserve the connection before fork(): the master must know which one belongs to the child.
     # The connection comes with the database snapshot of the child already opened on it
     my $db_entry = db_pool_take();
@@ -549,7 +558,7 @@ sub _exited {
 sub _retire_stale {
     %WORKERS
         or return undef;
-    my $signature = _signature();
+    my $signature = state_signature();
     my $time = Time::HiRes::time();
     my $max_age = snapshot_max_age();
     my $timeout;

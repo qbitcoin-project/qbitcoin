@@ -39,7 +39,6 @@ my $JSON = Cpanel::JSON::XS->new;
 our $VALUE = 1;
 our $STATE = "a";
 our $SEQ = 0; # counts the requests in the process which answers them
-QBitcoin::Fork->state_signature(sub { $STATE });
 
 my $rpc_mock = Test::MockModule->new('QBitcoin::RPC');
 $rpc_mock->mock('cmd_ping', sub { $_[0]->response_ok({ pid => $$, value => $VALUE }) });
@@ -55,6 +54,8 @@ $rpc_mock->mock('cmd_getbestblockhash', sub {
 $rpc_mock->mock('cmd_walletlock', sub { $_[0]->response_ok({ pid => $$ }) });
 $rpc_mock->mock('Warningf', sub {});
 my $fork_mock = Test::MockModule->new('QBitcoin::Fork');
+my $state_signature = QBitcoin::Fork->can('state_signature');
+$fork_mock->mock('state_signature', sub { $STATE . ":" . $state_signature->() });
 $fork_mock->mock('Warningf', sub {});
 my $throttle_mock = Test::MockModule->new('QBitcoin::Password::Throttle');
 $throttle_mock->mock('Warningf', sub {});

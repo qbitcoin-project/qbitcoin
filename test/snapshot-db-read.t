@@ -71,8 +71,6 @@ $rpc_mock->mock('cmd_getaddressbalance', sub {
     $cmd_getaddressbalance->(@_);
 });
 
-QBitcoin::Fork->state_signature(\&QBitcoin::Network::state_signature);
-
 my $next_port = 40000;
 
 sub balance_request {

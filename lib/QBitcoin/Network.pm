@@ -233,7 +233,6 @@ sub main_loop {
     my @listen_rpc    = @{$class->bind_rpc_addr};
     my @listen_rest   = @{$class->bind_rest_addr};
     QBitcoin::Fork->register_listen_socket(@listen_socket, @listen_rpc, @listen_rest);
-    QBitcoin::Fork->state_signature(\&state_signature);
 
     set_pinned_peers();
 
@@ -619,25 +618,6 @@ sub main_loop {
     # Do not let global destruction disconnect a pooled connection which a forked child is still using
     QBitcoin::Fork->close_db_pool();
     return 0;
-}
-
-# The state the read-only RPC/REST requests are answered from: a snapshot worker (see
-# QBitcoin::Fork) serves requests only while this is the same as it was at its fork.
-# The best branch covers a new block and a reorganization. The stored height is not a
-# part of the best branch but is no less important: Block->store() moves a block from
-# the memory to the database, and a worker which still has it in its memory would count
-# it twice. The mempool is deliberately not here: a transaction received from a peer
-# a moment later is not different from one which is not in the snapshot yet, and the
-# age limit of a snapshot bounds this delay; a transaction sent by our own client
-# is another matter, see QBitcoin::HTTP::receive
-sub state_signature {
-    my $best_block = QBitcoin::Block->best_block;
-    return join(":",
-        $best_block ? unpack("H*", $best_block->hash) : "",
-        QBitcoin::Block->max_db_height,
-        blockchain_synced() ? 1 : 0,
-        mempool_synced() ? 1 : 0,
-    );
 }
 
 # What to do with a new RPC or REST connection. Returns 0 if it is to be served, 1 if
