@@ -195,7 +195,7 @@ sub _assign {
         $worker->{busy} = 1;
         $worker->{served}++;
         $worker->{key} = $connection->protocol->auth_throttle_key;
-        $worker->{ip} = $connection->ip;
+        $worker->{ip} = $connection->protocol->client_ip;
         weaken($worker->{client} = $connection);
         return 1;
     }

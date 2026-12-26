@@ -15,6 +15,7 @@ use QBitcoin::Block;
 use QBitcoin::Generate;
 use QBitcoin::Fork;
 use QBitcoin::ORM qw(db_alive db_failed);
+use QBitcoin::IP qw(ip_str is_ip_literal host_to_ips);
 use QBitcoin::Password;
 use QBitcoin::Password::Throttle qw(throttle_key throttle_delay throttle_attempt throttle_failure throttle_success);
 
@@ -73,6 +74,7 @@ sub receive {
     return 0 if defined($length) && length($http_request->content) < $length;
     my $request = $self->connection->recvbuf;
     $self->connection->recvbuf = "";
+    $self->{client_addr} = $self->request_client_addr($http_request);
     if ($self->overloaded) {
         # The connection is over the limit and was accepted only for this answer, see
         # QBitcoin::Network::api_connection_slot(). It is given after the request is read:
@@ -238,12 +240,36 @@ sub process_relayed_here {
     return;
 }
 
+# The address the request has come from. A local proxy is a local client itself, and
+# only it sees the address of its own client. It tells the address by X-Forwarded-For:
+# the last address there is the one the proxy has seen, those before it are what its
+# client has sent. The header is taken from a local client only: any other one would
+# name there the address it likes
+sub request_client_addr {
+    my $self = shift;
+    my ($http_request) = @_;
+    my $addr = $self->connection->addr;
+    (ip_str($addr) // "") =~ /^(?:127\.|::1\z)/
+        or return $addr;
+    my ($client) = ($http_request->header('X-Forwarded-For') // "") =~ /([^,\s]+)\s*\z/
+        or return $addr;
+    # A literal is not resolved, and a name is not an address the proxy has seen
+    is_ip_literal($client)
+        or return $addr;
+    my ($client_addr) = host_to_ips($client);
+    return $client_addr // $addr;
+}
+
+# The address of the client of the request being processed, see request_client_addr()
+sub client_addr { $_[0]->{client_addr} // $_[0]->connection->addr } # binary packed ipv6
+sub client_ip   { ip_str($_[0]->client_addr) // $_[0]->connection->ip }
+
 # The counter of failed wallet password attempts this client belongs to: the counters
 # of RPC and REST are separate (the clients of a local proxy to REST do not lock out
 # the local RPC clients), within the protocol the key is the client address
 sub auth_throttle_key {
     my $self = shift;
-    return pack("C", $self->type_id) . throttle_key($self->connection->addr);
+    return pack("C", $self->type_id) . throttle_key($self->client_addr);
 }
 
 # Is it the wallet password? This is the only place where a password presented by
@@ -269,7 +295,7 @@ sub check_wallet_password {
         throttle_success($self->auth_throttle_key);
     }
     else {
-        throttle_failure($self->auth_throttle_key, $self->connection->ip);
+        throttle_failure($self->auth_throttle_key, $self->client_ip);
     }
     return $ok;
 }

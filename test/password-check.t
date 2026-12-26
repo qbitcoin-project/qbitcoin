@@ -137,10 +137,11 @@ sub rpc_request {
 }
 
 sub rest_request {
-    my ($ip, $method, $path, $password, $body) = @_;
+    my ($ip, $method, $path, $password, $body, $forwarded) = @_;
     my $auth = defined($password) ? "Authorization: Basic " . encode_base64("admin:$password", "") . "\r\n" : "";
     $body //= "";
     my $content = length($body) ? "Content-Type: application/json\r\nContent-Length: " . length($body) . "\r\n" : "";
+    $content .= "X-Forwarded-For: $forwarded\r\n" if defined $forwarded;
     return send_request(PROTOCOL_REST, $ip, "$method $path HTTP/1.1\r\n$auth$content\r\n$body");
 }
 
@@ -321,6 +322,39 @@ is(answered($req), undef, "the password of the request is being checked");
 QBitcoin::Password->set_password("pass3");
 is(response($req)->{code}, 401, "the request with the old password is rejected after the password is changed");
 is($CHECKS, 1, "by the check the master has made itself");
+
+# --- The clients of a local proxy are counted by the address the proxy tells ---
+
+my $proxy = "127.0.0.1";
+$res = rest($proxy, "POST", "/admin/generate", "wrong", $generate, "10.9.0.1");
+is($res->{code}, 401, "a wrong password of a client of the local proxy is rejected");
+is(throttle_delay(key(PROTOCOL_REST, "10.9.0.1")), 1, "the failure is counted for the address of the client");
+is(throttle_delay(key(PROTOCOL_REST, $proxy)), 0, "and not for the proxy");
+$res = rest($proxy, "GET", "/admin/password", "wrong", undef, "10.9.0.2");
+is($res->{code}, 401, "a wrong password of a read-only request of another client is rejected");
+is(throttle_delay(key(PROTOCOL_REST, "10.9.0.2")), 1, "and is counted for its address");
+$res = rest($proxy, "POST", "/admin/generate", "pass3", $generate, "10.9.0.1");
+is($res->{code}, 429, "the client which failed is locked out");
+$res = rest($proxy, "POST", "/admin/generate", "pass3", $generate, "10.9.0.3");
+is($res->{code}, 200, "one more client of the proxy is not");
+$res = rest($proxy, "POST", "/admin/generate", "pass3", $generate);
+is($res->{code}, 200, "and neither is a local client itself");
+# A proxy which appends: the last address is the one it has seen
+$res = rest($proxy, "POST", "/admin/generate", "pass3", $generate, "10.9.0.3, 10.9.0.1");
+is($res->{code}, 429, "the locked client does not get another counter by an address it sends itself");
+$res = rest($proxy, "POST", "/admin/generate", "wrong", $generate, "10.9.0.1, 10.9.0.4");
+is(throttle_delay(key(PROTOCOL_REST, "10.9.0.4")), 1, "and a client does not put its failure on an address it sends");
+$res = rest($proxy, "POST", "/admin/generate", "wrong", $generate, "2001:db8:1:2::5");
+is(throttle_delay(pack("C", PROTOCOL_REST) . pack("n4", 0x2001, 0xdb8, 1, 2)), 1, "an IPv6 client of the proxy is counted by its network");
+$res = rest($proxy, "POST", "/admin/generate", "wrong", $generate, "unknown");
+is(throttle_delay(key(PROTOCOL_REST, $proxy)), 1, "what is not an address is counted for the proxy");
+# The header of a client which is not local is its own word
+$res = rest("10.9.0.5", "POST", "/admin/generate", "wrong", $generate, "10.9.0.6");
+is($res->{code}, 401, "a wrong password of a remote client is rejected");
+is(throttle_delay(key(PROTOCOL_REST, "10.9.0.5")), 1, "a remote client is counted by its own address");
+is(throttle_delay(key(PROTOCOL_REST, "10.9.0.6")), 0, "and not by the one it names");
+$res = rest("10.9.0.5", "POST", "/admin/generate", "pass3", $generate, "10.9.0.7");
+is($res->{code}, 429, "so it does not leave the lockout by naming another one");
 
 # --- Without workers the master checks the password ---
 
