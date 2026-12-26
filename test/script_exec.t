@@ -16,6 +16,8 @@ $config->{debug} = 0;
 my @scripts_ok = (
     [ op_verify_1 => OP_1 . OP_VERIFY ],
     [ op_nested   => op_pushdata(OP_1) . OP_EXEC . OP_VERIFY ],
+    # what an executed element leaves on its altstack is dropped when it ends
+    [ own_altstack => OP_1 . OP_TOALTSTACK . op_pushdata(OP_0 . OP_TOALTSTACK) . OP_EXEC . OP_FROMALTSTACK . OP_VERIFY ],
 );
 
 my @scripts_fail = (
@@ -23,6 +25,8 @@ my @scripts_fail = (
     [ op_verify   => OP_0 . OP_VERIFY ],
     [ op_nested   => op_pushdata(OP_0) . OP_EXEC . OP_VERIFY ],
     [ op_infinite => op_pushdata(OP_DUP . OP_EXEC) . OP_DUP . OP_EXEC ],
+    # an executed element does not see the altstack of the enclosing level
+    [ enclosing_altstack => OP_1 . OP_TOALTSTACK . op_pushdata(OP_FROMALTSTACK) . OP_EXEC . OP_VERIFY ],
 );
 
 foreach my $check_data (@scripts_ok) {

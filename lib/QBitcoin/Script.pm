@@ -35,7 +35,10 @@ use constant SEQUENCE_LOCKTIME_TYPE_FLAG     => 1 << 22;
 use constant QBT_SEQUENCE_LOCKTIME_TYPE_FLAG => 1 << 27;
 
 # Stack plus altstack size limit, as in bitcoin, so that OP_ROLL (which moves all elements above
-# the one it picks) and the other stack operations cost a bounded time
+# the one it picks) and the other stack operations cost a bounded time.
+# It is the limit of all the elements a script holds: the altstacks of all exec levels and the elements
+# being executed count too (see execute), so the memory of an input is bounded by this number of the
+# longest elements whatever its budget is
 use constant MAX_STACK_SIZE => 1000;
 
 # Allow attributes "in1", "in2", etc; store them so attributes::get() can fetch them back
@@ -335,7 +338,8 @@ sub cmd_fromaltstack($) {
     my ($state) = @_;
     return unless $state->ifstate;
     my $altstack = $state->altstack;
-    @$altstack or return 0;
+    # the elements below the base are of the enclosing exec levels
+    @$altstack > $state->altbase or return 0;
     push @{$state->stack}, pop @$altstack;
     return undef;
 }
@@ -536,7 +540,8 @@ sub cmd_outputsvalue($) {
 # The executed element pays nothing by itself: each command it runs pays one unit of the budget,
 # so the executions of an element, however it was made, and the nesting depth are bounded by the input size.
 # The element becomes the current level of the state, execute() continues with it and returns to this
-# level when it ends; no execute() is nested, so the depth costs a frame and not a perl recursion
+# level when it ends; no execute() is nested, so the depth costs a frame and not a perl recursion.
+# The element is still held while it is executed, as if it stayed on the stack: execute() counts it
 sub cmd_exec {
     my ($state) = @_;
     return unless $state->ifstate;
@@ -587,16 +592,18 @@ sub _check_merkle_path {
 sub execute {
     my ($state) = @_;
     my $stack = $state->stack;
-    @$stack + @{$state->altstack} <= MAX_STACK_SIZE or return 0;
+    # one altstack for all exec levels, each level has its part of it
+    my $altstack = $state->altstack;
+    @$stack + @$altstack <= MAX_STACK_SIZE or return 0;
     while (1) {
-        # the altstack is per exec level, OP_EXEC replaces it
         while (defined(my $cmd_code = $state->get_script(1))) {
             --$state->budget >= 0 or return 0;
             my $cmd_func = $OP_CMD[ord($cmd_code)]
                 or return 0; # Invalid opcode
             my $res = $cmd_func->($state);
             return $res if defined $res;
-            @$stack + @{$state->altstack} <= MAX_STACK_SIZE or return 0;
+            # the elements held: the stack, the altstacks of all levels and the scripts being executed
+            @$stack + @$altstack + $state->depth <= MAX_STACK_SIZE or return 0;
         }
         # the executed element ends: back to the enclosing level, or done at the top level
         $state->pop_frame or return undef;

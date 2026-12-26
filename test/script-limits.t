@@ -48,11 +48,13 @@ my $rounds = 100;
 my $exec_rounds = ((OP_DUP . OP_EXEC) x $rounds) . OP_2DROP . OP_1;
 ok(script_eval(["\x00" x ($rounds - 2), $leaf], $exec_rounds, "", 0), "leaf executed $rounds times within the budget");
 ok(!script_eval(["\x00" x ($rounds - 3), $leaf], $exec_rounds, "", 0), "leaf executed $rounds times one byte short");
-# A self-replicating element recurses until the budget is exhausted
+# A self-replicating element recurses until the budget is exhausted, or until the elements held are
+# too many where the budget allows more levels than that (see MAX_STACK_SIZE below)
 my $self_exec = OP_DUP . OP_EXEC;
+ok(!script_eval([$self_exec], $self_exec, "", 0), "self-replicating exec is stopped by the budget");
 my @self_siglist = ("\x00" x 65000, $self_exec);
 $t = time;
-ok(!script_eval(\@self_siglist, $self_exec, "", 0), "self-replicating exec is stopped by the budget");
+ok(!script_eval(\@self_siglist, $self_exec, "", 0), "self-replicating exec is stopped by the limit of elements");
 linear_ok(time - $t, budget(\@self_siglist, $self_exec), "deep exec recursion is linear");
 # The leaf runs itself $m times with a counter decremented on each level: entry [leaf, n] -> exit [leaf, n]
 # (the counter is a number, OP_0NOTEQUAL makes the boolean OP_IF takes)
@@ -82,6 +84,17 @@ ok(!script_eval([], $fill . OP_TOALTSTACK . OP_1 . OP_1 . OP_2DROP . OP_FROMALTS
 ok(script_eval([], $fill . OP_TOALTSTACK . OP_1 . OP_DROP . OP_FROMALTSTACK . $cleanup . OP_1, "", 0), "1000 elements over stack and altstack");
 ok(!script_eval([("") x 1001], (OP_2DROP x 500) . OP_DROP . OP_1, "", 0), "1001 siglist elements");
 ok(script_eval([("") x 1000], (OP_2DROP x 500) . OP_1, "", 0), "1000 siglist elements");
+# The limit counts all the elements the script holds, not only those of the current exec level: an element
+# is still held while it is executed, and so is the altstack of each enclosing level. Otherwise the levels
+# would keep a copy of a long element each, and the memory of an input would be bounded by its budget only.
+# The chain of $n levels holds $n executed elements and up to 4 elements on the stack
+my $chain_padding = "\x00" x 4000;
+ok(script_eval([$chain_padding, $counter_leaf->(1), pack_int(996)], $exec_redeem, "", 0), "1000 elements with 996 executed ones");
+ok(!script_eval([$chain_padding, $counter_leaf->(1), pack_int(997)], $exec_redeem, "", 0), "1001 elements with 997 executed ones");
+# The executed element puts one more on its own altstack: 998 or 999 on the altstack of the enclosing level
+my $park = OP_1 . OP_TOALTSTACK;
+ok(script_eval([$park], ($park x 998) . OP_EXEC . OP_1, "", 0), "1000 elements with the altstack of the enclosing level");
+ok(!script_eval([$park], ($park x 999) . OP_EXEC . OP_1, "", 0), "1001 elements with the altstack of the enclosing level");
 # A deep roll moves up to 1000 elements, a memmove which costs about as much as a command
 my $rolls = 10000;
 $t = time;
