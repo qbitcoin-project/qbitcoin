@@ -38,9 +38,15 @@ sub choose_for_block {
     if (!$branch_only) {
         @mempool = QBitcoin::Transaction->mempool_list();
     }
+    # Upgrades confirmed in the blocks which the new block replaces, by the key of %spent:
+    # they are confirmed now, but not in the branch of the new block
+    my %replaced;
     if ($block_height) {
         for (my $block = $prev_block->next_block; $block; $block = $block->next_block) {
             push @mempool, grep { $_->fee >= 0 } @{$block->transactions};
+            next unless UPGRADE_POW;
+            $replaced{$_->btc_tx_hash . pack("V", $_->btc_out_num)} = 1
+                foreach map { $_->up // () } grep { $_->is_coinbase } @{$block->transactions};
         }
     }
     # The locks as the block validation checks them (Transaction::valid_for_block). For the
@@ -87,6 +93,18 @@ sub choose_for_block {
                 Debugf("Coinbase tx %s already spent in confirmed tx %s",
                     $tx->hash_str, $coinbase->tx_out_str);
                 next;
+            }
+            # The upgrades are confirmed strictly in the order of btc (Block::validate_chain):
+            # the previous one must be confirmed below the block or stand before this one in it.
+            # It may be not ready by its own time yet (the time of btc blocks is not monotonic),
+            # have no transaction here, or be confirmed in a block which the new one replaces
+            if (my $prev = $coinbase->prev) {
+                my $prev_key = $prev->{btc_tx_hash} . pack("V", $prev->{btc_out_num});
+                if (!exists $spent{$prev_key} && (!$prev->{confirmed} || $replaced{$prev_key})) {
+                    Debugf("Coinbase tx %s waits for the previous upgrade %u:%u:%u",
+                        $tx->hash_str, $prev->{btc_block_height}, $prev->{btc_tx_num}, $prev->{btc_out_num});
+                    next;
+                }
             }
             my $upgrade_level = level_by_total($upgraded_total += $coinbase->value_btc);
             if ($tx->upgrade_level != $upgrade_level) {

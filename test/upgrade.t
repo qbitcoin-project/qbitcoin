@@ -285,7 +285,9 @@ $far_tx_data .= (pack("Q<", 0) . pack("C", 0)) x ($far_out_num - 1); # no value,
 $far_tx_data .= pack("Q<", $far_value[1]) . pack("C", length($upgrade_script)) . $upgrade_script;
 $far_tx_data .= pack("V", 0); # lock_time
 my $far_tx = Bitcoin::Transaction->deserialize(Bitcoin::Serialized->new($far_tx_data));
-my ($far_block, $far_confirm_block) = map { Bitcoin::Block->new(
+# The upgrades are chosen strictly in the order of btc (see upgrade-order.t): the upgrades of the
+# p2pkh block are before these, so that block needs its confirmation block here as well
+my ($far_block, $p2pkh_confirm_block, $far_confirm_block) = map { Bitcoin::Block->new(
     version      => 1,
     height       => $_->[0],
     prev_hash    => $p2pkh_block->hash,
@@ -295,8 +297,8 @@ my ($far_block, $far_confirm_block) = map { Bitcoin::Block->new(
     chainwork    => 11112222,
     nonce        => 0,
     scanned      => 1,
-) } [ COINBASE_CONFIRM_BLOCKS + 2, [ $far_tx ], 60 ], [ COINBASE_CONFIRM_BLOCKS * 2 + 2, [], 30 ];
-foreach my $blk ($far_block, $far_confirm_block) {
+) } [ COINBASE_CONFIRM_BLOCKS + 2, [ $far_tx ], 60 ], [ COINBASE_CONFIRM_BLOCKS * 2 + 1, [], 45 ], [ COINBASE_CONFIRM_BLOCKS * 2 + 2, [], 30 ];
+foreach my $blk ($far_block, $p2pkh_confirm_block, $far_confirm_block) {
     $blk->merkle_root = $blk->calculate_merkle_root;
     $blk->hash = $blk->calculate_hash;
     $blk->create;
