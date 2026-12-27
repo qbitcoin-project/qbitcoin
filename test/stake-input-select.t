@@ -3,8 +3,9 @@ use warnings;
 use strict;
 
 # Input selection of the stake transaction: UTXO ordered by weight
-# (value * age), the max_stake_inputs config limit, and the size guard that
-# keeps the heaviest inputs when the signed transaction exceeds the limit.
+# (value * age), the max_stake_inputs config limit and its default, and the
+# size guard that keeps the heaviest inputs when the transaction exceeds the
+# limit. Both limits work before the signing: a stake is signed once.
 
 use FindBin '$Bin';
 use lib ("$Bin/../lib", "$Bin/lib");
@@ -50,8 +51,10 @@ my $transaction_module = Test::MockModule->new('QBitcoin::Transaction');
 $transaction_module->mock('txo_stakeable', sub { 1 });
 # The tx_in name encodes the age in slots
 $transaction_module->mock('txo_time', sub { $_[1]->tx_in =~ /^u\d+:(\d+)$/ ? $timeslot - $1 * BLOCK_INTERVAL : $timeslot });
+my @sign_calls; # [ is it the size probe (nothing is signed), number of inputs ]
 $transaction_module->mock('sign_transaction',
     sub {
+        push @sign_calls, [ $_[1] ? 1 : 0, scalar @{$_[0]->in} ];
         foreach my $in (@{$_[0]->in}) {
             # A fixed-size fake signature so that the tx size grows with the inputs
             $in->{siglist} = [ "s" x 64 ];
@@ -135,5 +138,33 @@ $size_limit = 10;
 $tx = QBitcoin::Generate::make_stake_tx(100, "blocksign", $timeslot);
 is(scalar(@{$tx->in}), 1, "size guard: the last input stays");
 is($tx->in->[0]{txo}->value, $by_weight[0], "size guard: it is the heaviest one");
+
+# The size guard works on the size probe, so the stake is signed once, over the inputs already chosen
+$size_limit = int($full_size * 0.6);
+@sign_calls = ();
+$tx = QBitcoin::Generate::make_stake_tx(100, "blocksign", $timeslot);
+my @signed = grep { !$_->[0] } @sign_calls;
+is(scalar(@signed), 1, "size guard: the stake is signed once");
+is($signed[0]->[1], scalar(@{$tx->in}), "size guard: only the inputs of the stake are signed");
+@sign_calls = ();
+QBitcoin::Generate::make_stake_tx("0e0", "", $timeslot);
+is(scalar(grep { !$_->[0] } @sign_calls), 0, "size guard: nothing is signed for the size probe");
+$generate_module->unmock('max_stake_tx_size');
+
+# No max_stake_inputs: the default limit. Anyone can send outputs to a staking address, and
+# each input is a signature: the dust must not be the work of the node, nor push the coins out
+my $default = QBitcoin::Generate::MAX_STAKE_INPUTS_DEFAULT;
+push @specs, map { [ 1, 1, $_ % 2 ? $own_sh : $sh_deleg ] } 1 .. $default + 20;
+create_utxo();
+@sign_calls = ();
+$tx = QBitcoin::Generate::make_stake_tx(100, "blocksign", $timeslot);
+is(scalar(@{$tx->in}), $default, "default limit: $default inputs of " . scalar(@specs) . " utxo");
+is_deeply([ grep { $_ > 1 } @{input_values($tx)} ], heaviest(6), "default limit: all the coins are staked");
+is_deeply([ grep { !$_->[0] } @sign_calls ], [ [ 0, $default ] ], "default limit: the stake is signed once, the chosen inputs only");
+
+# A transaction with more inputs than MAX_INPUTS_PER_TX is not accepted by a peer
+$config->{max_stake_inputs} = MAX_INPUTS_PER_TX + 1000;
+is(QBitcoin::Generate::max_stake_inputs(), MAX_INPUTS_PER_TX, "max_stake_inputs is limited by the inputs of a transaction");
+delete $config->{max_stake_inputs};
 
 done_testing();

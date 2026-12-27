@@ -6,6 +6,8 @@ use Crypt::PK::ECC;
 use Math::BigInt;
 
 use constant CRYPT_ECC_MODULE => 'Crypt::PK::ECC';
+# DER of two integers of up to 33 bytes each (a leading zero byte for a set high bit)
+use constant MAX_SIGNATURE_LENGTH => 72;
 
 use parent 'QBitcoin::Crypto::ECC';
 

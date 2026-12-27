@@ -1625,7 +1625,12 @@ sub confirm {
         # An output marked as a delegation registration makes its address ours
         # (see Delegation::register_output), so register before the is_my check
         QBitcoin::Delegation->register_output($txo);
-        $txo->add_my_utxo if $txo->is_my;
+        if ($txo->is_my) {
+            # What the choice of stake inputs asks about the output, see TXO::confirmed and txo_stakeable
+            $txo->confirmed = [ $block->height, $block->time ];
+            $txo->{stakeable} = $self->is_slashing ? 0 : 1;
+            $txo->add_my_utxo;
+        }
     }
     # min proper block_height and time should be recalculated for depended transactions
     if (exists $TX_SEQ_DEPENDS{$self->hash}) {
@@ -1652,6 +1657,7 @@ sub unconfirm {
         # TXO will be returned to list of my utxo later, on drop the branch and free the block
     }
     foreach my $txo (@{$self->out}) {
+        $txo->confirmed = undef;
         $txo->del_my_utxo() if $txo->is_my;
     }
     if ($self->id) {

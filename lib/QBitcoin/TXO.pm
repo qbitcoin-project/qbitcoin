@@ -32,6 +32,10 @@ use constant TRANSACTION_TABLE => "transaction";
 
 mk_accessors(keys %{&FIELDS});
 mk_accessors(qw(token_hash));
+# [ height, time ] of the block which confirmed the output in the best branch, for a tracked (my) output:
+# set and removed with the confirmation of its transaction (Transaction::confirm, unconfirm), so the
+# choice of stake inputs needs no database query for an output of a transaction which left the memory
+mk_accessors(qw(confirmed));
 
 # hash by tx and out-num
 # tx_out and siglist are saved for the best chain for prevent double-spending

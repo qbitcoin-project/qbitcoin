@@ -62,6 +62,9 @@ my $tx = send_tx(0);
 my $tx2 = send_tx(0, $tx, $myaddr->redeem_script);
 send_block(1, "a1", "a0", 5, $stake_tx, $tx, $tx2);
 is(QBitcoin::Block->blockchain_height, 1, "Block a1 received");
+# A paid transaction, so that the next block takes a reward and needs a signed stake
+undef $last_tx;
+send_tx(1, send_tx(0));
 
 # A locked wallet cannot sign the stake transaction
 QBitcoin::Wallet->lock;

@@ -7,6 +7,8 @@ use Crypt::PRNG qw(random_bytes);
 
 use constant PRIVATE_KEY_LENGTH => 1281;
 use constant PUBLIC_KEY_LENGTH  => 897;
+# The signature is of variable length, this is the limit of liboqs (OQS_SIG_falcon_512_length_signature)
+use constant MAX_SIGNATURE_LENGTH => 752;
 
 sub generate_keypair {
     my $class = shift;

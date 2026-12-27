@@ -14,6 +14,7 @@ use constant RAW_PUBKEY_LENGTH  => 32;
 # so the key itself names its algorithm by the first byte: no other algorithm accepts such a key
 use constant PUBKEY_PREFIX      => chr(CRYPT_ALGO_SLHDSA);
 use constant PUBLIC_KEY_LENGTH  => length(PUBKEY_PREFIX) + RAW_PUBKEY_LENGTH;
+use constant MAX_SIGNATURE_LENGTH => 7856; # fixed length
 
 sub generate_keypair {
     my $class = shift;

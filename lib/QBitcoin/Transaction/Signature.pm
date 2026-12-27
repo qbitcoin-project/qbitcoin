@@ -9,7 +9,7 @@ use QBitcoin::Log;
 use QBitcoin::Config;
 use QBitcoin::Script qw(op_pushdata);
 use QBitcoin::Script::Delegation qw(SELECTOR_OWNER SELECTOR_DELEGATE);
-use QBitcoin::Crypto qw(signature_hash);
+use QBitcoin::Crypto qw(signature_hash signature_reserve);
 use QBitcoin::RedeemScript;
 use Role::Tiny;
 
@@ -19,8 +19,12 @@ use Role::Tiny;
 # https://developer.bitcoin.org/devguide/transactions.html
 # https://gist.github.com/Sjors/5574485 (ruby)
 
+# With $reserve nothing is signed: each signature is replaced with a string of the maximum length for its
+# algorithm (see QBitcoin::Crypto::signature_reserve), so the size of the transaction is the upper limit
+# for the size of the signed one. It is for choosing the inputs by size before the work of signing them
 sub sign_transaction {
     my $self = shift;
+    my ($reserve) = @_;
     foreach my $num (0 .. $#{$self->in}) {
         my $in = $self->in->[$num];
         my $scripthash = $in->{txo}->scripthash;
@@ -28,10 +32,10 @@ sub sign_transaction {
         if ($self->tx_type == TX_TYPE_STAKE && ($delegation = QBitcoin::Delegation->get_by_hash($scripthash))) {
             # An address delegated to this node: sign the stake branch of the
             # covenant with the staking key (the owner key is not ours)
-            $self->make_delegation_sign($in, $delegation, $num);
+            $self->make_delegation_sign($in, $delegation, $num, $reserve);
         }
         elsif (my $address = QBitcoin::MyAddress->get_by_hash($scripthash, 0)) {
-            $self->make_sign($in, $address, $num);
+            $self->make_sign($in, $address, $num, $reserve);
         }
         else {
             Errf("Can't sign transaction: address for %s:%u is not my, scripthash %s",
@@ -41,9 +45,19 @@ sub sign_transaction {
     $self->calculate_hash;
 }
 
+sub input_signature {
+    my $self = shift;
+    my ($input_num, $key, $sign_alg, $reserve) = @_;
+    my $sighash_type = SIGHASH_ALL;
+    return signature_reserve($sign_alg, $sighash_type) if $reserve;
+    my $sign_hash = $self->sign_hash($input_num, $sighash_type)
+        or die "Can't get sign hash for input $input_num";
+    return signature_hash($sign_hash, $key, $sign_alg, $sighash_type);
+}
+
 sub make_sign {
     my $self = shift;
-    my ($in, $address, $input_num) = @_;
+    my ($in, $address, $input_num, $reserve) = @_;
 
     my $redeem_script = $address->script_by_hash($in->{txo}->scripthash)
         or die "Can't get redeem script by hash " . unpack("H*", $in->{txo}->scripthash);
@@ -57,10 +71,7 @@ sub make_sign {
     else {
         $sign_alg = $pk_alg[0];
     }
-    my $sighash_type = SIGHASH_ALL;
-    my $sign_hash = $self->sign_hash($input_num, $sighash_type)
-        or die "Can't get sign hash for input $input_num";
-    my $signature = signature_hash($sign_hash, $address, $sign_alg, $sighash_type);
+    my $signature = $self->input_signature($input_num, $address, $sign_alg, $reserve);
     $in->{txo}->set_redeem_script($redeem_script);
     my $script_type = QBitcoin::RedeemScript->script_type($redeem_script);
     if ($script_type eq "P2PKH") {
@@ -77,13 +88,10 @@ sub make_sign {
 
 sub make_delegation_sign {
     my $self = shift;
-    my ($in, $delegation, $input_num) = @_;
+    my ($in, $delegation, $input_num, $reserve) = @_;
 
     my $staking_key = $delegation->staking_key;
-    my $sighash_type = SIGHASH_ALL;
-    my $sign_hash = $self->sign_hash($input_num, $sighash_type)
-        or die "Can't get sign hash for input $input_num";
-    my $signature = signature_hash($sign_hash, $staking_key, $staking_key->algo, $sighash_type);
+    my $signature = $self->input_signature($input_num, $staking_key, $staking_key->algo, $reserve);
     $in->{txo}->set_redeem_script($delegation->redeem_script);
     $in->{siglist} = [ $signature, $staking_key->pubkey, SELECTOR_DELEGATE ];
 }

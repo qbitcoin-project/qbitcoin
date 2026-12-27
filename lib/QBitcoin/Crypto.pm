@@ -15,6 +15,7 @@ our @EXPORT_OK = qw(
     checksum32
     signature
     signature_hash
+    signature_reserve
     pk_serialize
     pk_import
     pk_alg
@@ -140,6 +141,15 @@ sub signature_hash {
     my $pk = $address->privkey($algo)
         or return undef;
     return pack("CC", $sighash_type, $algo) . $pk->signature($hash);
+}
+
+# A string of the form and of the maximum length of a signature of the algorithm, in place of a signature
+# not made yet: a transaction with it is not shorter than the signed one, and no key is needed for it
+sub signature_reserve {
+    my ($algo, $sighash_type) = @_;
+    my $module = _crypto_module($algo)
+        or return undef;
+    return pack("CC", $sighash_type, $algo) . ("\x00" x $module->MAX_SIGNATURE_LENGTH);
 }
 
 sub generate_keypair {

@@ -49,6 +49,7 @@ sub load_address_utxo {
         : $my_address->can('staked') && $my_address->staked ? QBitcoin::Wallet::UTXO::UTXO_STAKED
         : QBitcoin::Wallet::UTXO::UTXO_MY;
     my $scripthash = $my_address->scripthash;
+    my %block_time; # by height
     # All the outputs, as they are tracked when confirmed while the node runs
     my $chain_utxo = get_address_utxo($my_address->address, 0);
     foreach my $txid (keys %$chain_utxo) {
@@ -62,12 +63,26 @@ sub load_address_utxo {
                 data       => $utxo_data->{data} // "",
                 defined($utxo_data->{token_id}) ? ( token_hash => $utxo_data->{token_id} ) : (),
             });
+            # The block and the type of the transaction are known here: leave them on the output as
+            # Transaction::confirm does, so the choice of stake inputs does not look them up for each one
+            my $height = $utxo_data->{block_height};
+            if (my $time = $block_time{$height} //= block_time($height)) {
+                $utxo->confirmed //= [ $height, $time ];
+                $utxo->{stakeable} //= $utxo_data->{tx_type} eq TX_TYPES_NAMES->[TX_TYPE_SLASHING] ? 0 : 1;
+            }
             QBitcoin::Wallet::UTXO::myutxo_add($utxo, $roles);
             $count++;
             $value += $utxo->value;
         }
     }
     Infof("My UTXO for %s loaded, found %u with amount %lu", $my_address->address, $count, $value);
+}
+
+sub block_time {
+    my ($height) = @_;
+    my $block = QBitcoin::Block->best_block($height) // QBitcoin::Block->find(height => $height)
+        or return undef;
+    return $block->time;
 }
 
 sub generated_time {
@@ -120,11 +135,32 @@ sub restake_for_tx {
     }
 }
 
+# [ height, time ] of the block which confirmed my utxo in the best branch, undef for an unconfirmed one.
+# Transaction::confirm leaves them on the output, so there is nothing to look up here for any number of
+# tracked outputs. An output which came to the registry another way (loaded at the start, returned by a
+# dropped mempool transaction) is looked up once: the answer stands until its transaction is unconfirmed
+sub txo_block {
+    my ($txo) = @_;
+    return $txo->confirmed // do {
+        my $block_height = QBitcoin::Transaction->check_by_hash($txo->tx_in)
+            or die "No input transaction " . $txo->tx_in_str . " for my utxo\n";
+        $block_height >= 0
+            ? ( $txo->confirmed = [ $block_height + 0, QBitcoin::Transaction->txo_time($txo) ] )
+            : undef;
+    };
+}
+
 sub txo_confirmed {
     my ($txo, $max_height) = @_;
-    my $block_height = QBitcoin::Transaction->check_by_hash($txo->tx_in)
-        or die "No input transaction " . $txo->tx_in_str . " for my utxo\n";
-    return $block_height >= 0 && $block_height <= $max_height;
+    my $block = txo_block($txo)
+        or return 0;
+    return $block->[0] <= $max_height;
+}
+
+sub txo_time {
+    my ($txo) = @_;
+    my $block = $txo->confirmed;
+    return $block ? $block->[1] : QBitcoin::Transaction->txo_time($txo);
 }
 
 # Config "reward_addr <address> [<share>]": the share of the block reward sent
@@ -192,7 +228,7 @@ sub my_txo_by_address {
         my $my = $my{$my_txo->scripthash} //= [ 0, 0 ];
         my $value = $my_txo->value; # prevent convertion to float in case of large value
         $my->[0] += $value;
-        $my->[1] += $value * ($time - QBitcoin::Transaction->txo_time($my_txo));
+        $my->[1] += $value * ($time - txo_time($my_txo));
     }
     return (
         sort { $b->[2] <=> $a->[2] || $b->[1] <=> $a->[1] || $a->[0] cmp $b->[0] }
@@ -266,11 +302,23 @@ sub cleanup_delegations {
 # inline) so that tests can lower it
 sub max_stake_tx_size { MAX_TX_SIZE }
 
+# The most UTXO spent by one stake transaction when the max_stake_inputs config
+# option is not set. Each input is a signature made in the main loop within the
+# slot (about a millisecond for ecdsa, more for some other algorithms), and
+# anyone can send any number of outputs to a staking address
+use constant MAX_STAKE_INPUTS_DEFAULT => 512;
+
+sub max_stake_inputs {
+    my $limit = $config->{max_stake_inputs} || MAX_STAKE_INPUTS_DEFAULT;
+    return $limit > MAX_INPUTS_PER_TX ? MAX_INPUTS_PER_TX : $limit;
+}
+
 # Order the stakeable UTXOs by their stake weight (value * age, see
 # Transaction::stake_weight) heaviest first, and cut the list to the
-# max_stake_inputs config option when set. A node staking many delegated
+# max_stake_inputs config option. A node staking many delegated
 # addresses cannot spend every UTXO in every block: the stake transaction
-# would outgrow the size limit (post-quantum signatures are kilobytes each).
+# would outgrow the size limit (post-quantum signatures are kilobytes each),
+# and signing it would outlast the slot.
 # Taking the heaviest ones loses the least block weight; a small UTXO is not
 # starved, its age grows until it outweighs the big ones staked (and so
 # renewed) in every block. Deterministic order: the two make_stake_tx calls
@@ -278,17 +326,18 @@ sub max_stake_tx_size { MAX_TX_SIZE }
 sub select_stake_inputs {
     my ($my_txo, $timeslot) = @_;
     my $time = $timeslot // timeslot(time());
+    # The value and the key are taken once for an output, not for each comparison: a lot of
+    # outputs of the same weight and value (dust sent to our address) differ by the key only
     my @sorted = map { $_->[0] }
-        sort { $b->[1] <=> $a->[1] || $b->[0]->value <=> $a->[0]->value || $a->[0]->key cmp $b->[0]->key }
+        sort { $b->[1] <=> $a->[1] || $b->[2] <=> $a->[2] || $a->[3] cmp $b->[3] }
         map {
             my $value = $_->value; # prevent conversion to float in case of large value
-            [ $_, $value * ($time - (QBitcoin::Transaction->txo_time($_) // $time)) ]
+            [ $_, $value * ($time - (txo_time($_) // $time)), $value, $_->key ]
         } @$my_txo;
-    if (my $limit = $config->{max_stake_inputs}) {
-        if (@sorted > $limit) {
-            Debugf("Stake %u heaviest UTXO of %u (max_stake_inputs)", $limit, scalar(@sorted));
-            splice(@sorted, $limit);
-        }
+    my $limit = max_stake_inputs();
+    if (@sorted > $limit) {
+        Debugf("Stake %u heaviest UTXO of %u (max_stake_inputs)", $limit, scalar(@sorted));
+        splice(@sorted, $limit);
     }
     return @sorted;
 }
@@ -311,9 +360,15 @@ sub make_stake_tx {
     # their age in the block's own slot is 0, making the total stake weight 0.
     # Slashing refunds are not stakeable (consensus, see Transaction::txo_stakeable): a
     # slashed node must stop staking these coins instead of building invalid blocks.
+    # An output of zero value is not a stake source: it adds nothing to the stake weight
+    # (value * age), and anyone can send any number of them to our address. With it out
+    # and the age of a confirmed output positive, the weight of each address is positive
+    # too, which the reward split relies on.
     my @my_txo = grep {
-        QBitcoin::Transaction->txo_stakeable($_) && txo_confirmed($_, $prev_height)
+        $_->value > 0
             && !QBitcoin::Generate::Control->is_utxo_published($timeslot, $_->key)
+            && txo_confirmed($_, $prev_height)
+            && QBitcoin::Transaction->txo_stakeable($_)
     } QBitcoin::TXO->staked_utxo();
     my $reward_to = $config->{reward_to} // "union";
     if ($reward_to eq "none") {
@@ -326,28 +381,35 @@ sub make_stake_tx {
     }
 
     @my_txo = select_stake_inputs(\@my_txo, $timeslot);
-    my $tx = build_stake_tx($reward, $block_sign_data, $timeslot, $reward_to, [ @my_txo ]);
-    # The signed size is the only exact one (siglist sizes depend on the key
-    # algorithms, the outputs on the number of addresses); when it exceeds the
-    # limit, keep the heaviest inputs in proportion and rebuild. Each round
+    # The size limit is applied before anything is signed, to the size probe: the
+    # transaction with no reward (so no address is dropped for an empty reward part)
+    # and with the longest signature of its algorithm in place of each one, which
+    # is not shorter than the stake signed over the same inputs. When it exceeds
+    # the limit, keep the heaviest inputs in proportion and rebuild. Each round
     # drops at least one input, so the loop terminates
-    while ($tx->size > max_stake_tx_size() && @my_txo > 1) {
-        my $keep = int(@my_txo * max_stake_tx_size() / $tx->size);
+    my $probe = build_stake_tx("0e0", "", $timeslot, $reward_to, [ @my_txo ], 1);
+    while ($probe->size > max_stake_tx_size() && @my_txo > 1) {
+        my $keep = int(@my_txo * max_stake_tx_size() / $probe->size);
         $keep = @my_txo - 1 if $keep >= @my_txo;
         $keep = 1 if $keep < 1;
         Infof("Stake tx size %u exceeds %u, keep %u heaviest UTXO of %u",
-            $tx->size, max_stake_tx_size(), $keep, scalar(@my_txo));
+            $probe->size, max_stake_tx_size(), $keep, scalar(@my_txo));
         splice(@my_txo, $keep);
-        $tx = build_stake_tx($reward, $block_sign_data, $timeslot, $reward_to, [ @my_txo ]);
+        $probe = build_stake_tx("0e0", "", $timeslot, $reward_to, [ @my_txo ], 1);
     }
-    return $tx;
+    # No block to sign for: the caller asks for the size probe itself
+    length($block_sign_data // "")
+        or return $probe;
+    # The inputs are chosen, so they are signed once
+    return build_stake_tx($reward, $block_sign_data, $timeslot, $reward_to, [ @my_txo ]);
 }
 
 # The stake transaction over the given inputs (the list is trimmed by the
 # output builders: an address without a reward part, or all but the best
-# address in "separate" mode)
+# address in "separate" mode). With $reserve it is not signed, see
+# Transaction::Signature::sign_transaction
 sub build_stake_tx {
-    my ($reward, $block_sign_data, $timeslot, $reward_to, $my_txo) = @_;
+    my ($reward, $block_sign_data, $timeslot, $reward_to, $my_txo, $reserve) = @_;
 
     # The reward-address cut goes first; the remainder is distributed to the
     # staking addresses. Union and separate need no delegation special-casing:
@@ -402,7 +464,7 @@ sub build_stake_tx {
         block_sign_data => $block_sign_data,
         received_time   => time(),
     );
-    $tx->sign_transaction();
+    $tx->sign_transaction($reserve);
     $tx->size = length $tx->serialize;
     return $tx;
 }
@@ -585,7 +647,10 @@ sub _generate {
         QBitcoin::Transaction->new_coinbase($coinbase, $upgrade_level);
     }
     my $prev_height = $prev_block ? $prev_block->height : -1;
-    # Just get upper limit for the stake tx size
+    # The upper limit for the stake tx size: the transactions are chosen for the block
+    # before the stake is signed (it signs them), and the signed stake must not turn
+    # out larger, or min_fee of the block could rise above the chosen transactions.
+    # Nothing is signed here, see make_stake_tx
     my $stake_tx = make_stake_tx("0e0", "", $timeslot, $prev_height);
     my $size = $stake_tx ? $stake_tx->size : 0;
     # True while the signed stake is known to have never left this node; lets us void

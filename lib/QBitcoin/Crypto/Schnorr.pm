@@ -7,6 +7,7 @@ use Math::GMPz qw(:mpz);
 
 use constant CRYPT_ECC_MODULE => 'Crypt::PK::ECC::Schnorr';
 use constant SIGNATURE_LENGTH => 64;
+use constant MAX_SIGNATURE_LENGTH => SIGNATURE_LENGTH;
 
 use parent 'QBitcoin::Crypto::ECC';
 
