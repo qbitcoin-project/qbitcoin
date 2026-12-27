@@ -46,7 +46,8 @@ sub dg_tx {
     my %o = @_;
     my $tx = QBitcoin::Transaction->new(
         tx_type => TX_TYPE_DOWNGRADE, fee => 0, hash => "\x01" x 32,
-        in  => [{ txo => $o{in}  // freeze_txo() }],
+        # the script is mocked: the signatures are not checked here, only the branch selector is
+        in  => [{ txo => $o{in}  // freeze_txo(), siglist => $o{siglist} // [ "sig", "sig", "\x01" ] }],
         out => [ $o{out} // dg_out() ],
         down => $o{down} // commit(),
     );
@@ -69,6 +70,10 @@ is(dg_tx(in => QBitcoin::TXO->new_txo(tx_in => "\xaa" x 32, num => 0, value => $
     my $tx = dg_tx(); $tx->{fee} = 1;
     is($tx->validate_downgrade, -1, "non-zero fee fails");
 }
+# The script passes for both branches (it is mocked here, and the real one lets the owner
+# through after the time lock), the downgrade takes only the federation one
+is(dg_tx(siglist => [ "sig", "pubkey", "" ])->validate_downgrade, -1, "downgrade through the reclaim branch fails");
+is(dg_tx(siglist => [])->validate_downgrade, -1, "downgrade without a branch selector fails");
 
 # ----------------------- validate_burn -----------------------
 # Real (non-witness) BTC tx paying $spk; block with merkle_root = txid.

@@ -24,6 +24,7 @@ use QBitcoin::Downgrade;
 use QBitcoin::Downgrade::Commitment;
 use QBitcoin::Downgrade::Spv;
 use QBitcoin::ValueUpgraded qw(level_by_total upgradable upgrade_value downgrade_net downgrade_value_at_level);
+use QBitcoin::Script::Const ();
 use QBitcoin::ConnectionList;
 use QBitcoin::Notify;
 use QBitcoin::ProtocolState qw(skip_scripts blockchain_synced);
@@ -1683,6 +1684,16 @@ sub validate_slashing {
     return 0;
 }
 
+# The freeze output and the downgrade output are spent either through the system branch, by
+# a transaction of the one type the branch names, or by their owner after the time lock (see
+# _reclaim_script in QBitcoin::BlockchainParams). The script takes the choice as the last
+# item of the siglist, and its OP_IF accepts exactly TRUE or FALSE there
+sub system_branch {
+    my ($in) = @_;
+    my $siglist = $in->{siglist};
+    return $siglist && @$siglist && $siglist->[-1] eq QBitcoin::Script::Const::TRUE;
+}
+
 # TX_TYPE_DOWNGRADE: spends one freeze output (system IF branch), pins the qbtc
 # branch and commits the BTC destination/amount. Output is the downgrade-tx
 # reclaim script carrying the same reclaim_id, so the user can reclaim if the
@@ -1752,6 +1763,13 @@ sub validate_downgrade {
     if ($out->value != $qbtc_value) {
         Warningf("Downgrade transaction %s output value %lu != input %lu",
             $self->hash_str, $out->value, $qbtc_value);
+        return -1;
+    }
+    # The commitment is made by the federation only, and the owner of the freeze output
+    # signs for the reclaim branch alone: the script does not bind that branch to a type
+    unless (system_branch($self->in->[0])) {
+        Warningf("Downgrade transaction %s spends the freeze output not through the federation branch",
+            $self->hash_str);
         return -1;
     }
     # Freeze IF branch: system signature + OP_TX_TYPE == TX_TYPE_DOWNGRADE.
