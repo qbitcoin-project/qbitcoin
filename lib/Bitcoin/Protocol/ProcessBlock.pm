@@ -88,10 +88,8 @@ sub process_btc_block {
             }
         }
         else {
+            # The missed blocks are requested by the handler of the message, once for all its blocks
             Warningf("Received orphan block %s, prev hash %s", $block->hash_hex, $block->prev_hash_hex);
-            if ($self->have_block0 && !$self->syncing) {
-                $self->request_btc_blocks();
-            }
             return undef;
         }
     }

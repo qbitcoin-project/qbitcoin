@@ -88,6 +88,7 @@ use constant QBITCOIN_CONST => {
     MAX_ADDRESSES_PER_REQUEST => 20, # for a rest request about a list of addresses
     MAX_ADDR_PEERS          => 50, # peer addresses in an "addr" or "vernak" message, sent and accepted
     MAX_UNVERIFIED_PEERS    => 1000, # known peers we have never reached ourselves (learned addresses, incoming peers)
+    SQL_IN_LIMIT            => 500, # an sql statement has a limit for the number of bound values (999 for old SQLite)
     ANNOUNCE_MAX_FAILS      => 3, # do not announce peers with this many failed connects since last success
     PEER_PROBE_PERIOD       => 15, # sec, min interval between starting reachability probes of idle peers
     MAX_PROBE_CONNECTIONS   => 2,  # max simultaneous reachability-probe connections

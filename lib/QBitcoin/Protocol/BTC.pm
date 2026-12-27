@@ -148,14 +148,24 @@ sub cmd_btcgethdrs {
     my $data = Bitcoin::Serialized->new($payload);
     my $protocol = $data->get(4);
     my $locators = $data->get_varint;
-    my $height = 0;
-    while (my $hash = $data->get(32)) {
+    if (!defined($locators) || $locators > MAX_BTC_LOCATORS) {
+        Errf("Incorrect params from peer %s command %s: %s locators", $self->peer->id, $self->command, $locators // "unknown number of");
+        $self->abort("incorrect_params");
+        return -1;
+    }
+    # The list ends with the stop hash, and some nodes count it as a locator
+    my @hashes;
+    while (@hashes < $locators) {
+        my $hash = $data->get(32) // last;
         last if $hash eq ZERO_HASH;
-        my ($block) = Bitcoin::Block->find(hash => $hash);
-        if ($block && defined($block->height)) {
-            $height = $block->height+1;
-            last;
-        }
+        push @hashes, $hash;
+    }
+    # The locators go from the top of the peer's branch down, so the first of them which is in our best branch
+    # is the highest one
+    my $height = 0;
+    if (@hashes) {
+        my ($block) = Bitcoin::Block->find(hash => \@hashes, height => { "IS NOT" => undef }, -sortby => 'height DESC', -limit => 1);
+        $height = $block->height+1 if $block;
     }
     my @blocks = Bitcoin::Block->find(height => { '>=' => $height }, -sortby => 'height ASC', -limit => MAX_BTC_HEADERS);
     $self->send_message("btcheaders", varint(scalar(@blocks)) . join('', map { $_->serialize } @blocks));
@@ -173,48 +183,51 @@ sub cmd_btcheaders {
     }
     my $data = Bitcoin::Serialized->new($payload);
     my $num = $data->get_varint();
-    if ($data->length != $num*80) {
-        Errf("Incorrect params from peer %s cmd %s data length %u expected %u", $self->peer->id, $self->command, $data->length, $num*80);
+    if (!defined($num) || $num > MAX_BTC_HEADERS || $data->length != $num*80) {
+        Errf("Incorrect params from peer %s cmd %s data length %u for %s headers", $self->peer->id, $self->command, $data->length, $num // "unknown number of");
         $self->abort("incorrect_params");
         return -1;
     }
     my $known_block;
     my $new_block;
     my $orphan_block;
-    my $last_orphan_block;
+    my $bad_header;
+    # One database transaction for the message: a commit for each header is the main cost of a long list
+    my $db_transaction = QBitcoin::ORM::Transaction->new;
     for (my $i = 0; $i < $num; $i++) {
         my $block = Bitcoin::Block->deserialize($data);
         if (!$block) {
             Errf("Bad btc block header, deserializes error");
-            $self->abort("bad_block_header");
-            return -1;
+            $bad_header = 1;
+            last;
         }
         elsif (!$block->validate) {
             Errf("Bad btc block %s header, validate error", $block->hash_hex);
-            $self->abort("bad_block_header");
-            return -1;
+            $bad_header = 1;
+            last;
         }
         Debugf("Received btc block header: %s, prev_hash %s", $block->hash_hex, $block->prev_hash_hex);
         my $existing = Bitcoin::Block->find(hash => $block->hash);
         if ($existing) {
             $known_block = $existing;
         }
+        elsif ($self->process_btc_block($block)) {
+            $new_block = $block;
+            $block->scanned = $block->time >= GENESIS_TIME ? 0 : 1;
+            $block->create();
+            $self->have_block0(1);
+        }
         else {
-            my $db_transaction = QBitcoin::ORM::Transaction->new;
-            if ($self->process_btc_block($block)) {
-                $new_block = $block;
-                $block->scanned = $block->time >= GENESIS_TIME ? 0 : 1;
-                $block->create();
-                $self->have_block0(1);
-                $db_transaction->commit;
-            }
-            else {
-                $orphan_block //= $block;
-                $last_orphan_block = $block;
-                $db_transaction->rollback;
-            }
+            # The headers of a message are a chain, so the next ones have no accepted ancestor too
+            $orphan_block = $block;
+            last;
         }
         # my $tx_num = $data->get_varint(); # always 0
+    }
+    $db_transaction->commit;
+    if ($bad_header) {
+        $self->abort("bad_block_header");
+        return -1;
     }
     if ($orphan_block) {
         if ($self->have_block0) {
@@ -232,7 +245,7 @@ sub cmd_btcheaders {
     elsif ($known_block && $num == MAX_BTC_HEADERS) {
         # All received block are known for us. Was it deep rollback?
         if (defined(my $start_height = $known_block->height)) {
-            my @blocks = Bitcoin::Block->find(height => [ map { $start_height + $_*int(MAX_BTC_HEADERS*0.95) } 1 .. 250 ], -sortby => "height DESC");
+            my @blocks = Bitcoin::Block->find(height => [ map { $start_height + $_*int(MAX_BTC_HEADERS*0.95) } 1 .. MAX_BTC_LOCATORS-1 ], -sortby => "height DESC");
             $self->send_message("btcgethdrs", pack("V", PROTOCOL_VERSION) .
                 varint(scalar(@blocks) + 1) . join("", map { $_->hash } @blocks) . $known_block->hash . ZERO_HASH);
         }

@@ -29,6 +29,7 @@ use constant {
     MAGIC_TESTNET       => pack("V", 0x283F161C ),
     MAX_BTC_HEADERS     => 2000,
     MAX_BTC_LOCATORS    => 101,
+    MAX_INV_SIZE        => 50000,
 };
 
 use constant {
@@ -140,11 +141,12 @@ sub cmd_inv {
     }
     my $data = Bitcoin::Serialized->new($payload);
     my $num = $data->get_varint();
-    if ($data->length != 36*$num) {
-        Errf("Incorrect params from peer %s cmd %s data length %u, expected %u", $self->peer->id, $self->command, $data->length, 36*$num);
+    if (!defined($num) || $num > MAX_INV_SIZE || $data->length != 36*$num) {
+        Errf("Incorrect params from peer %s cmd %s data length %u for %s records", $self->peer->id, $self->command, $data->length, $num // "unknown number of");
         $self->abort("incorrect_params");
         return -1;
     }
+    my @hashes;
     for (my $i = 0; $i < $num; $i++) {
         my ($type, $hash) = unpack("Va32", $data->get(36));
         if ($type == MSG_TX) {
@@ -152,14 +154,23 @@ sub cmd_inv {
             next;
         }
         if ($type == MSG_BLOCK) {
-            if (!Bitcoin::Block->find(hash => $hash)) {
-                Debugf("Request block %s", unpack("H*", scalar reverse $hash));
-                $self->send_message("getdata", pack("CVa32", 1, MSG_BLOCK, $hash));
-            }
+            push @hashes, $hash;
         }
         else {
             Debugf("Ignore inv type %u from peer %s", $type, $self->peer->id);
         }
+    }
+    # One query for a batch of the announced blocks and one request for all the unknown ones
+    my %known;
+    for (my $i = 0; $i < @hashes; $i += SQL_IN_LIMIT) {
+        my $last = $i + SQL_IN_LIMIT - 1;
+        $last = $#hashes if $last > $#hashes;
+        $known{$_->hash} = 1 foreach Bitcoin::Block->find(hash => [ @hashes[$i .. $last] ]);
+    }
+    my @request = grep { !$known{$_}++ } @hashes;
+    if (@request) {
+        Debugf("Request %u blocks, the first is %s", scalar(@request), unpack("H*", scalar reverse $request[0]));
+        $self->send_message("getdata", varint(scalar @request) . join("", map { pack("Va32", MSG_BLOCK, $_) } @request));
     }
     return 0;
 }
@@ -174,40 +185,45 @@ sub cmd_headers {
     }
     my $data = Bitcoin::Serialized->new($payload);
     my $num = $data->get_varint();
-    if ($data->length != $num*81) {
-        Errf("Incorrect params from peer %s cmd %s data length %u expected %u", $self->peer->id, $self->command, $data->length, $num*81);
+    if (!defined($num) || $num > MAX_BTC_HEADERS || $data->length != $num*81) {
+        Errf("Incorrect params from peer %s cmd %s data length %u for %s headers", $self->peer->id, $self->command, $data->length, $num // "unknown number of");
         $self->abort("incorrect_params");
         return -1;
     }
     my $known_block;
     my $new_block;
     my $orphan_block;
+    my $bad_header;
+    # One database transaction for the message: a commit for each header is the main cost of a long list
+    my $db_transaction = QBitcoin::ORM::Transaction->new;
     for (my $i = 0; $i < $num; $i++) {
         my $block = Bitcoin::Block->deserialize($data);
         if (!$block || !$block->validate) {
-            $self->abort("bad_block_header");
-            return -1;
+            $bad_header = 1;
+            last;
         }
         Debugf("Received btc block header: %s, prev_hash %s", $block->hash_hex, $block->prev_hash_hex);
         my $existing = Bitcoin::Block->find(hash => $block->hash);
         if ($existing) {
             $known_block = $existing;
         }
+        elsif ($self->process_btc_block($block)) {
+            $new_block = $block;
+            $block->scanned = $block->time >= GENESIS_TIME ? 0 : 1;
+            $block->create();
+            $self->have_block0(1);
+        }
         else {
-            my $db_transaction = QBitcoin::ORM::Transaction->new;
-            if ($self->process_btc_block($block)) {
-                $new_block = $block;
-                $block->scanned = $block->time >= GENESIS_TIME ? 0 : 1;
-                $block->create();
-                $self->have_block0(1);
-                $db_transaction->commit;
-            }
-            else {
-                $orphan_block //= $block;
-                $db_transaction->rollback;
-            }
+            # The headers of a message are a chain, so the next ones have no accepted ancestor too
+            $orphan_block = $block;
+            last;
         }
         my $tx_num = $data->get_varint(); # always 0
+    }
+    $db_transaction->commit;
+    if ($bad_header) {
+        $self->abort("bad_block_header");
+        return -1;
     }
     if ($orphan_block) {
         if ($self->have_block0) {
@@ -230,7 +246,8 @@ sub cmd_headers {
                 my ($block) = Bitcoin::Block->find(height => { "IS NOT" => undef }, -sortby => 'height DESC', -limit => 1);
                 $start_height = $block ? $block->height+1 : 0;
             }
-            my @blocks = Bitcoin::Block->find(height => [ map { $start_height + $_*int(MAX_BTC_HEADERS*0.95) } 1 .. 250 ], -sortby => "height DESC");
+            # No more than MAX_BTC_LOCATORS with the known block: a bitcoin node drops the connection for a longer list
+            my @blocks = Bitcoin::Block->find(height => [ map { $start_height + $_*int(MAX_BTC_HEADERS*0.95) } 1 .. MAX_BTC_LOCATORS-1 ], -sortby => "height DESC");
             $self->send_message("getheaders", pack("V", PROTOCOL_VERSION) .
                 varint(scalar(@blocks) + 1) . join("", map { $_->hash } @blocks) . $known_block->hash . ZERO_HASH);
         }
@@ -309,6 +326,7 @@ sub cmd_block {
         my $db_transaction = QBitcoin::ORM::Transaction->new;
         if (!$self->process_btc_block($block)) {
             $db_transaction->rollback;
+            $self->request_btc_blocks() if $self->have_block0 && !$self->syncing;
             return 0;
         }
         $block->scanned = $block->time >= GENESIS_TIME ? 0 : 1;

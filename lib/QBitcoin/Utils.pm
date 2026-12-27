@@ -48,8 +48,6 @@ use constant {
 };
 
 use constant MAX_TXO_PER_ADDRESS => 10_000;
-# An sql statement has a limit for the number of bound values (999 for old SQLite)
-use constant SQL_IN_LIMIT        => 500;
 
 my $SQL_IS_TOKEN_TRANSFER = "LENGTH(data) = 9 AND SUBSTR(data, 1, 1) = UNHEX('" . unpack("H2", TOKEN_TXO_TYPE_TRANSFER) . "')";
 my $SQL_TOKENS_TX_TYPES = "(" . join(",", @{&TOKENS_TX_TYPES}) . ")";
