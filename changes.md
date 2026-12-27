@@ -1,5 +1,49 @@
 # Changes
 
+## 0.6.4 (2026-12-27)
+
+- Recipient of a btc upgrade in OP_RETURN is 20 or 32 bytes
+- Choose the transactions of the branch for a contest block by their locks
+- Require the json content type for rpc and rest post requests, check Origin and the host name of local requests
+- Check all addresses in X-Forwarded-For for a local rest request, run nginx in the docker image
+- Check the length of a presented wallet password before the key derivation
+- Check the wallet password of a request in one place, derive the key in a worker
+- The lockout of the wallet password counts a client of a local proxy by its address in X-Forwarded-For
+- Build liboqs by gcc in the docker builder
+- The queue for a snapshot worker counts a client of a local proxy by its address, serve 16 rest connections
+- A txo takes its redeem script only from an input which carries it
+- Compute the state signature for the snapshot workers in the Fork module
+- Count the altstacks of all exec levels in the limit of script elements
+- The slashing ban list holds the hash of the slashing transaction by timeslot and output
+- Count a lock relative to the confirmation of an input by the branch of the block
+- Load outputs of an address with their data, a cut list keeps those of the largest value
+- Reset a relative block height lock only for a cached transaction when the input is confirmed
+- Restore the database ids of the stored transactions after a failed switch to another branch
+- Rollback to a checkpoint unwinds a stored block only once and loads the new best block
+- Rollback to a checkpoint unwinds the stored blocks in memory as a reorg does
+- Check the type of a stake in slashing evidence before parsing it
+- Limit the siglist and the redeem script of an input at parsing as in validate()
+- The test of the rollback to a checkpoint keeps UPGRADE_POW of the blockchain by a flag of BlockSerialize
+- A transaction sent by REST or RPC has no peer as its source
+- Find the locators of a batch request by the time index
+- Limit the header size, the unpacked body size and the time of an rpc or rest request
+- An idle rpc or rest connection gives its place to a new one when the places are taken
+- Drop the pending transactions which spend the outputs of a refused transaction
+- Choose stake inputs before signing, 512 by default, without outputs of zero value
+- An address named by another peer is only a candidate for a dial kept in memory
+- Limit the number of records in a message with btc headers, locators or inv
+- Keep a branch of a syncing peer from the cleanup only while the peer delivers
+- Check a new branch before the best branch is unwound
+- Choose upgrades for a block in the order of btc
+- A btc output is an upgrade only if its upgraded value is positive
+- A stake counts the data of the outputs it spends in its size limit
+- Slashing refund keeps the data of the slashed outputs, one output for each scripthash and data
+- Stake of a matured reclaim output pays to the address of the reclaim key
+- Test of the slashing refund of reclaim outputs
+- Reject a downgrade which spends the freeze output through the reclaim branch
+- Reject a burn which spends the downgrade output through the reclaim branch
+- Reject a downgrade with a btc value above the maximum
+
 ## 0.6.3 (2026-12-24)
 
 - Estimate fee for the targets after the blocks which take the whole mempool is the rate of a paying transaction after an empty block: it does not depend on the unknown previous block
