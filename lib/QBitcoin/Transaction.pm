@@ -204,9 +204,7 @@ sub receive {
     my $self = shift;
 
     if ($self->validate_hash() or $self->validate()) {
-        foreach my $in (@{$self->in}) {
-            $in->{txo}->spent_del($self);
-        }
+        $self->discard();
         return -1;
     }
 
@@ -214,16 +212,12 @@ sub receive {
     if (!want_tx($self)) {
         Debugf("Transaction %s rejected by mempool admission control (fee %li, size %u)",
             $self->hash_str, $self->fee, $self->size);
-        foreach my $in (@{$self->in}) {
-            $in->{txo}->spent_del($self);
-        }
+        $self->discard();
         return undef; # ignored, not invalid
     }
 
     if ($self->save()) {
-        foreach my $in (@{$self->in}) {
-            $in->{txo}->spent_del($self);
-        }
+        $self->discard();
         return -1;
     }
 
@@ -254,6 +248,24 @@ sub receive {
     return 0;
 }
 
+# The transaction is not taken (see receive): it is neither in the mempool nor in the pending pool
+# anymore, so drop() is not for it. Release what load_txo has registered for it.
+# The transactions received while it waited for its inputs hold its outputs (input_detached); they
+# are dropped as drop() does it, otherwise the outputs stay in the %TXO cache and the same
+# transaction received again can not be loaded ("Attempt to override already loaded txo")
+sub discard {
+    my $self = shift;
+    foreach my $out (@{$self->out}) {
+        foreach my $dep_tx ($out->spent_list, $out->spent_pending) {
+            Infof("Drop transaction %s dependent on %s", $dep_tx->hash_str, $self->hash_str);
+            $dep_tx->drop();
+        }
+    }
+    foreach my $in (@{$self->in}) {
+        $in->{txo}->spent_del($self);
+    }
+}
+
 # The protocol of the peer the transaction was received from.
 # A transaction sent by REST or RPC has the object of its request as received_from, which only
 # continues the processing when the inputs arrive (process_tx) and outlives its connection:
@@ -269,6 +281,8 @@ sub process_pending {
     my $self = shift;
     if (my $pending = delete $PENDING_INPUT_TX{$self->hash}) {
         foreach my $tx (values %$pending) {
+            $tx->is_pending
+                or next; # already dropped as dependent in this loop
             if (!$tx->add_pending_tx($self)) {
                 $tx->drop();
                 next;
