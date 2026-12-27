@@ -1562,6 +1562,11 @@ sub validate {
                     return -1;
                 }
             }
+            if ($self->stake_size > MAX_TX_SIZE) {
+                Warningf("Stake transaction %s size %u with the data of its inputs exceeds maximum %u",
+                    $self->hash_str, $self->stake_size, MAX_TX_SIZE);
+                return -1;
+            }
         }
     }
     elsif ($self->is_standard || $self->is_tokens) {
@@ -1887,6 +1892,16 @@ sub txo_stakeable {
     my ($txo) = @_;
     return $txo->{stakeable} //=
         ($class->type_by_hash($txo->tx_in) // 0) == TX_TYPE_SLASHING ? 0 : 1;
+}
+
+# The size a stake transaction is limited by (MAX_TX_SIZE): its own size and the data
+# of the outputs it spends. The slashing transaction for two stakes carries both of
+# them and refunds the outputs they both spend with their data
+# (QBitcoin::Slashing::canonical_outputs), and it must fit its own size limit for any
+# two stakes: a stake too large to be punished could be signed twice for free.
+sub stake_size {
+    my $self = shift;
+    return ($self->size //= length($self->serialize)) + sum0(map { length($_->{txo}->data // "") } @{$self->in});
 }
 
 sub announce {

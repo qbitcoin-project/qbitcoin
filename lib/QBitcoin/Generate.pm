@@ -565,14 +565,15 @@ sub make_stake_tx {
     # and with the longest signature of its algorithm in place of each one, which
     # is not shorter than the stake signed over the same inputs. When it exceeds
     # the limit, keep the heaviest inputs in proportion and rebuild. Each round
-    # drops at least one input, so the loop terminates
+    # drops at least one input, so the loop terminates. The limit counts the
+    # data of the spent outputs as well (Transaction::stake_size)
     my $probe = build_stake_tx("0e0", "", $timeslot, $reward_to, [ @my_txo ], \@genesis_txo, 1);
-    while ($probe->size > max_stake_tx_size() && @my_txo > 1) {
-        my $keep = int(@my_txo * max_stake_tx_size() / $probe->size);
+    while ($probe->stake_size > max_stake_tx_size() && @my_txo > 1) {
+        my $keep = int(@my_txo * max_stake_tx_size() / $probe->stake_size);
         $keep = @my_txo - 1 if $keep >= @my_txo;
         $keep = 1 if $keep < 1;
         Infof("Stake tx size %u exceeds %u, keep %u heaviest UTXO of %u",
-            $probe->size, max_stake_tx_size(), $keep, scalar(@my_txo));
+            $probe->stake_size, max_stake_tx_size(), $keep, scalar(@my_txo));
         splice(@my_txo, $keep);
         $probe = build_stake_tx("0e0", "", $timeslot, $reward_to, [ @my_txo ], \@genesis_txo, 1);
     }

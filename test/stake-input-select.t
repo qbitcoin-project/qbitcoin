@@ -133,6 +133,17 @@ my $n = @{$tx->in};
 ok($n >= 1 && $n < 6, "size guard: $n inputs kept");
 is_deeply(input_values($tx), heaviest($n), "size guard: the heaviest inputs kept");
 
+# The limit counts the data of the spent outputs as well (Transaction::stake_size): a
+# stake which fits by its own size loses the inputs whose data does not fit
+$_->data = "d" x $full_size foreach QBitcoin::TXO->staked_utxo;
+$size_limit = 4 * $full_size;
+$tx = QBitcoin::Generate::make_stake_tx(100, "blocksign", $timeslot);
+ok($tx->stake_size <= $size_limit, "size guard: tx size with the data of its inputs " . $tx->stake_size . " within the limit $size_limit");
+$n = @{$tx->in};
+ok($n >= 1 && $n < 6, "size guard: $n inputs with data kept");
+is_deeply(input_values($tx), heaviest($n), "size guard: the heaviest inputs with data kept");
+$_->data = "" foreach QBitcoin::TXO->staked_utxo;
+
 # A single input is never dropped even if it does not fit
 $size_limit = 10;
 $tx = QBitcoin::Generate::make_stake_tx(100, "blocksign", $timeslot);

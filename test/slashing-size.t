@@ -29,12 +29,14 @@ my $timeslot = timeslot(GENESIS_TIME + 1000);
 
 # Two stakes of the same $inputs coins for different blocks, and their slashing
 # transaction. Each coin has its own anyone-can-spend script of about $script_size
-# bytes at a 32-byte address and is the output number $num of its transaction.
+# bytes at a 32-byte address and is the output number $num of its transaction, with
+# $data_size bytes of data.
 sub double_stake {
-    my ($inputs, $script_size, $num) = @_;
+    my ($inputs, $script_size, $num, $data_size) = @_;
     my @coins = map {
         my $script = op_pushdata(pack("n", $_) . "x" x ($script_size - 6)) . OP_DROP . OP_1;
-        my $coin = QBitcoin::TXO->new_txo({ tx_in => pack("N", $_) x 8, num => $num, value => 1000, scripthash => hash256($script) });
+        my $coin = QBitcoin::TXO->new_txo({ tx_in => pack("N", $_) x 8, num => $num, value => 1000, scripthash => hash256($script),
+            data => "d" x ($data_size // 0) });
         $coin->set_redeem_script($script) == 0 or die "set_redeem_script failed\n";
         $coin
     } 1 .. $inputs;
@@ -77,6 +79,22 @@ use constant {
 my $max_size = 2 * MAX_TX_SIZE + PER_INPUT * MAX_INPUTS_PER_TX + PER_TX;
 cmp_ok($max_size, '<=', MAX_SLASHING_TX_SIZE, "slashing transaction for any two stakes fits its size limit");
 cmp_ok($max_size + MAX_TX_SIZE, '<=', MAX_BLOCK_SIZE, "...and a block with any stake transaction");
+
+# --- the slashing transaction returns the coins with their data, which the stakes do not
+# carry: it counts as the size of a stake, so that the limits above hold with it
+{
+    my $inputs = int(MAX_TX_SIZE / MAX_TXO_DATA_SIZE);
+    my (undef, $stake) = double_stake($inputs + 1, 8, 0, MAX_TXO_DATA_SIZE);
+    $stake->fee = -1;
+    cmp_ok($stake->size, '<=', MAX_TX_SIZE, "a stake of " . $stake->size . " bytes fits the size limit by itself");
+    is($stake->stake_size, $stake->size + ($inputs + 1) * MAX_TXO_DATA_SIZE, "its size with the data of its inputs");
+    cmp_ok($stake->stake_size, '>', MAX_TX_SIZE, "...is over the limit");
+    isnt($stake->validate, 0, "...and the stake is rejected");
+    (undef, $stake) = double_stake($inputs - 1, 8, 0, MAX_TXO_DATA_SIZE);
+    $stake->fee = -1;
+    cmp_ok($stake->stake_size, '<=', MAX_TX_SIZE, "a stake of fewer such inputs is within the limit");
+    is($stake->validate, 0, "...and is valid");
+}
 
 # --- larger than any other transaction may be
 {
