@@ -20,7 +20,7 @@ use QBitcoin::Delegation;
 use QBitcoin::Coinbase;
 use QBitcoin::Slashing;
 use QBitcoin::Slashing::Stored;
-use QBitcoin::ValueUpgraded qw(level_by_total);
+use QBitcoin::ValueUpgraded qw(level_by_total upgradable);
 use QBitcoin::ConnectionList;
 use QBitcoin::Notify;
 use QBitcoin::ProtocolState qw(skip_scripts blockchain_synced);
@@ -1166,6 +1166,12 @@ sub validate_coinbase {
     if (UPGRADE_POW) {
         if (!$self->up) {
             Warningf("Incorrect transaction %s, no coinbase information nor inputs", $self->hash_str);
+            return -1;
+        }
+        # As the scan of btc blocks does (Bitcoin::Protocol::add_coinbase): such an output is not an upgrade
+        if (!upgradable($self->up->value_btc)) {
+            Warningf("Incorrect coinbase transaction %s: btc value %lu is too small for an upgrade",
+                $self->hash_str, $self->up->value_btc);
             return -1;
         }
         $self->up->validate() == 0

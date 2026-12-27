@@ -8,6 +8,7 @@ use QBitcoin::Const;
 use QBitcoin::Config;
 use QBitcoin::BlockchainParams;
 use QBitcoin::Log;
+use QBitcoin::ValueUpgraded qw(upgradable);
 use QBitcoin::Produce;
 use QBitcoin::Coinbase;
 use QBitcoin::ORM::Transaction;
@@ -359,8 +360,9 @@ sub add_coinbase($$$$) {
     my ($block, $tx_num, $out_num, $scripthash) = @_;
     my $tx = $block->transactions->[$tx_num];
     my $out = $tx->out->[$out_num];
-    if ($out->{value} == 0) {
-        Warningf("Ignore coinbase block %s tx %s with zero amount", $block->hash_hex, $tx->hash_str);
+    # As Transaction::validate_coinbase does for the transaction of an upgrade
+    if (!upgradable($out->{value})) {
+        Warningf("Ignore coinbase block %s tx %s with too small amount %lu", $block->hash_hex, $tx->hash_str, $out->{value});
         return;
     }
     Infof("Add coinbase: block %s tx %s value %lu", $block->hash_hex, $tx->hash_str, $out->{value});
