@@ -501,12 +501,20 @@ sub store_blocks {
     }
 }
 
+# A branch which is being received from a peer is kept: it has less weight than ours until its last
+# blocks are connected. It is being received while we wait for an answer of the peer (syncing), the
+# peer has announced more weight than we have, and it does deliver: a block we did not have or a
+# transaction we requested came from it not longer ago than the time a peer has to answer a ping.
+# The announced weight and the state of our request are held by the words of the peer alone, so
+# without the deliveries a peer could keep its blocks, and all the levels above them, in memory
+# for as long as it is connected.
 sub want_cleanup_branch {
     no warnings 'recursion'; # recursion may be deeper than perl default 100 levels
     my ($block) = @_;
     while (1) {
         return 0 if $block->received_from && $block->received_from->syncing
-            && ($block->received_from->has_weight // -1) > QBitcoin::Block->best_weight;
+            && ($block->received_from->has_weight // -1) > QBitcoin::Block->best_weight
+            && time() - ($block->received_from->delivered_time // 0) < PEER_PING_PERIOD + PEER_RECV_TIMEOUT;
         return 0 if $block->height > ($HEIGHT // -1) - INCORE_LEVELS;
         my @descendants = $block->descendants;
         # avoid too deep recursion

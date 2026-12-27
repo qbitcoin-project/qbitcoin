@@ -938,6 +938,13 @@ sub has_pending {
     return exists $PENDING_TX_INPUT{$hash};
 }
 
+# Does a pending transaction wait for this one as for its input? Then we requested it from a peer
+sub input_awaited {
+    my $class = shift;
+    my ($hash) = @_;
+    return exists $PENDING_INPUT_TX{$hash};
+}
+
 sub load_txo {
     my $self = shift;
 

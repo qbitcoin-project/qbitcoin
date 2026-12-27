@@ -467,6 +467,7 @@ sub cmd_block {
     }
 
     last_qbt_data_time(time());
+    $self->delivered_time = time();
     $block->received_from = $self;
     if (($self->has_weight // -1) < $block->weight) {
         $self->has_weight = $block->weight;
@@ -570,6 +571,7 @@ sub cmd_blocks {
         }
 
         last_qbt_data_time(time());
+        $self->delivered_time = time();
         $block->received_from = $self;
         if (($self->has_weight // -1) < $block->weight) {
             $self->has_weight = $block->weight;
@@ -680,6 +682,10 @@ sub cmd_tx {
     if (QBitcoin::Transaction->has_pending($tx->hash)) {
         Debugf("Transaction %s already pending", $tx->hash_str);
         return 0;
+    }
+    if (QBitcoin::Block->awaits_tx($tx->hash) || QBitcoin::Transaction->input_awaited($tx->hash)) {
+        # A transaction we requested for a pending block: the peer goes on delivering its branch
+        $self->delivered_time = time();
     }
     if ($tx->is_stake) {
         if (my $known = QBitcoin::Transaction->get_by_hash($tx->hash)) {

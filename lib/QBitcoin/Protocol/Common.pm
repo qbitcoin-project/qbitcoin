@@ -14,6 +14,7 @@ use constant ATTR => qw(
     greeted
     syncing
     has_pending
+    delivered_time
     command
     ping_sent
     last_cmd_ping
