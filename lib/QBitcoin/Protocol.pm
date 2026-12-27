@@ -867,7 +867,9 @@ sub request_blocks {
         }
     }
     if (@blocks < 10) {
-        push @blocks, QBitcoin::Block->find(time => { '<=' => $top_time }, -sortby => 'height DESC', -limit => 10 - @blocks);
+        # Sorted by time, not by height: the order is the same (see cmd_getblks), but with the sort by
+        # height sqlite reads and sorts all the blocks before $top_time, i.e. the whole table
+        push @blocks, QBitcoin::Block->find(time => { '<=' => $top_time }, -sortby => 'time DESC', -limit => 10 - @blocks);
     }
     my @locators = map { $_->hash } @blocks;
     if (@locators) {
