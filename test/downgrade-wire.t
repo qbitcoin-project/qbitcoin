@@ -95,10 +95,10 @@ ok(!defined QBitcoin::Transaction->deserialize(Bitcoin::Serialized->new(pack("c"
 # The number of a btc output is 32-bit, in a btc outpoint as well as in the storage of the commitment.
 # It is a 64-bit varint on the wire, and the btc transaction is not known yet to check the number by it
 sub downgrade_wire {
-    my ($btc_vout) = @_;
+    my ($btc_vout, $btc_value) = @_;
     my $commit = QBitcoin::Downgrade->new({
         freeze_txid => $freeze_txid, freeze_vout => $freeze_vout,
-        btc_txid => $txid, btc_vout => $btc_vout, btc_value => 50_000, scriptpubkey => $spk,
+        btc_txid => $txid, btc_vout => $btc_vout, btc_value => $btc_value // 50_000, scriptpubkey => $spk,
     });
     return pack("c", TX_TYPE_DOWNGRADE) . $commit->serialize_commitment
         . pack("C", 1) . $input
@@ -111,6 +111,17 @@ sub downgrade_wire {
         "commitment with btc_vout above 32 bits rejected");
     ok(!defined QBitcoin::Transaction->deserialize(Bitcoin::Serialized->new(downgrade_wire(MAX_UINT64))),
         "commitment with btc_vout 2^64-1 rejected");
+}
+# The btc value is an amount of btc, 64-bit on the wire. From 2^63 on SQLite stores a number as a float
+{
+    my $tx = QBitcoin::Transaction->deserialize(Bitcoin::Serialized->new(downgrade_wire(0, MAX_VALUE)));
+    is($tx && $tx->down->btc_value, MAX_VALUE, "commitment with the largest btc_value deserialized");
+    ok(!defined QBitcoin::Transaction->deserialize(Bitcoin::Serialized->new(downgrade_wire(0, MAX_VALUE + 1))),
+        "commitment with btc_value above the maximum rejected");
+    ok(!defined QBitcoin::Transaction->deserialize(Bitcoin::Serialized->new(downgrade_wire(0, 2**63 + 12345))),
+        "commitment with btc_value above 2^63 rejected");
+    ok(!defined QBitcoin::Transaction->deserialize(Bitcoin::Serialized->new(downgrade_wire(0, MAX_UINT64))),
+        "commitment with btc_value 2^64-1 rejected");
 }
 
 # ---------------------------------------------------------------------------
@@ -147,15 +158,16 @@ sub downgrade_wire {
     my ($long_row) = QBitcoin::Downgrade::Commitment->find(tx_id => 2);
     ok($long_row && $long_row->scriptpubkey eq $long_spk, "stored commitment with the longest scriptpubkey round-trips");
 
-    # The largest btc_vout the consensus accepts is stored as well
+    # The largest btc_vout and btc_value the consensus accepts are stored as well
     $dbh->do("INSERT INTO `transaction` (id,hash,block_height,block_pos,tx_type,size,fee) VALUES (3,X'cc',0,2,?,10,0)",
         undef, TX_TYPE_DOWNGRADE) or die $dbh->errstr;
     QBitcoin::Downgrade::Commitment->create({
         tx_id => 3, freeze_txid => $freeze_txid, freeze_vout => $freeze_vout + 2,
-        btc_txid => $txid, btc_vout => 0xFFFFFFFF, btc_value => 99, scriptpubkey => $spk,
+        btc_txid => $txid, btc_vout => 0xFFFFFFFF, btc_value => MAX_VALUE, scriptpubkey => $spk,
     });
     my ($max_row) = QBitcoin::Downgrade::Commitment->find(tx_id => 3);
     is($max_row && $max_row->btc_vout, 0xFFFFFFFF, "stored commitment with the largest btc_vout round-trips");
+    is($max_row && pack("Q<", $max_row->btc_value), pack("Q<", MAX_VALUE), "stored commitment with the largest btc_value round-trips");
 
     $dbh->do("DELETE FROM `transaction` WHERE id = 1") or die $dbh->errstr;
     my ($gone) = QBitcoin::Downgrade::Commitment->fetch(tx_id => 1);

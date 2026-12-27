@@ -71,6 +71,8 @@ sub deserialize_commitment {
     # commitment. The btc transaction is not known here to check the number by its outputs
     $btc_vout <= 0xFFFFFFFF or return undef;
     my $btc_value    = unpack("Q<", $data->get(8) // return undef);
+    # An amount of btc. The storage of the commitment holds a 64-bit number exactly only below 2^63
+    $btc_value <= MAX_VALUE or return undef;
     my $scriptpubkey = $data->get_string()  // return undef;
     return $class->new({
         freeze_txid  => $freeze_txid,
