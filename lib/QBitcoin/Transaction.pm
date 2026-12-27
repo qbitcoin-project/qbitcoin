@@ -1801,6 +1801,13 @@ sub validate_burn {
         Warningf("Burn transaction %s input is not a downgrade output", $self->hash_str);
         return -1;
     }
+    # The burn branch takes nothing but its selector, so the burn is the proof and nothing
+    # else. Through the reclaim branch the owner would sign as many burns of one proof as
+    # they like, and no mempool limit holds a burn
+    unless (system_branch($self->in->[0])) {
+        Warningf("Burn transaction %s spends the downgrade output not through the burn branch", $self->hash_str);
+        return -1;
+    }
     my $src = (ref $self)->get($txo->tx_in) // (ref $self)->find(hash => $txo->tx_in);
     unless ($src && $src->is_downgrade && $src->down) {
         Warningf("Burn transaction %s input source is not a downgrade transaction", $self->hash_str);

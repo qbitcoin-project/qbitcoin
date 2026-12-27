@@ -109,11 +109,13 @@ sub burn_txo { QBitcoin::TXO->new_txo(tx_in => $src_hash, num => 0, value => $V,
 sub burn_tx {
     my %o = @_;
     QBitcoin::Transaction->new(tx_type => TX_TYPE_BURN, fee => $V, hash => "\x02" x 32,
-        in => [{ txo => $o{in} // burn_txo() }], out => [], down => $o{down} // proof());
+        in => [{ txo => $o{in} // burn_txo(), siglist => $o{siglist} // [ "\x01" ] }], out => [], down => $o{down} // proof());
 }
 
 is(burn_tx()->validate_burn, 0, "valid burn passes");
 is(burn_tx(down => proof(merkle_path => "\x55" x 32))->validate_burn, -1, "bad merkle path fails");
+is(burn_tx(siglist => [ "sig", "pubkey", "" ])->validate_burn, -1, "burn through the reclaim branch fails");
+is(burn_tx(siglist => [])->validate_burn, -1, "burn without a branch selector fails");
 is(burn_tx(in => QBitcoin::TXO->new_txo(tx_in => $src_hash, num => 0, value => $V, scripthash => "\x44" x 20))->validate_burn, -1,
     "burn input not a downgrade output fails");
 {
