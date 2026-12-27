@@ -62,38 +62,42 @@ sub deserialize {
 }
 
 # --- what the slashing transaction adds to its two stakes: the largest when all their
-# inputs are shared and every one is refunded to its own 32-byte address
+# inputs are shared and every one is refunded to its own 32-byte address. A refund has
+# the data of the output it returns, which the stakes do not carry: it counts as the
+# size of a stake (Transaction::stake_size), the rest is added
 use constant {
-    PER_INPUT => 37 + 42, # its input (no siglist, no redeem script) and the refund output
+    PER_INPUT => 37 + 44, # its input (no siglist, no redeem script) and the refund output without its data
     PER_TX    => 163,     # the rest: type, block sign data, lengths
 };
-{
+foreach my $data_size (0, 253) {
     my $inputs = 300;
-    my ($slash, $stake) = double_stake($inputs, 8, 300);
-    is($slash->validate, 0, "slashing tx of $inputs inputs validates");
+    my ($slash, $stake) = double_stake($inputs, 8, 300, $data_size);
+    is($slash->validate, 0, "slashing tx of $inputs inputs with $data_size bytes of data validates");
     is(scalar @{$slash->out}, $inputs, "every input is refunded separately");
-    my $added = $slash->size - 2 * $stake->size;
+    is(length($slash->out->[0]->data), $data_size, "...with its data");
+    my $added = $slash->size - $stake->size - $stake->stake_size;
     cmp_ok($added, '<=', PER_INPUT * $inputs + PER_TX, "it adds up to " . PER_INPUT . " bytes for an input to its stakes");
-    cmp_ok($added, '>', PER_INPUT * $inputs, "...and not less in the worst case");
+    cmp_ok($added, '>', PER_INPUT * $inputs, "...and not less in the worst case") if $data_size;
 }
 my $max_size = 2 * MAX_TX_SIZE + PER_INPUT * MAX_INPUTS_PER_TX + PER_TX;
 cmp_ok($max_size, '<=', MAX_SLASHING_TX_SIZE, "slashing transaction for any two stakes fits its size limit");
 cmp_ok($max_size + MAX_TX_SIZE, '<=', MAX_BLOCK_SIZE, "...and a block with any stake transaction");
 
-# --- the slashing transaction returns the coins with their data, which the stakes do not
-# carry: it counts as the size of a stake, so that the limits above hold with it
+# --- the data counts as the size of a stake, so that the limits above hold with it
 {
     my $inputs = int(MAX_TX_SIZE / MAX_TXO_DATA_SIZE);
-    my (undef, $stake) = double_stake($inputs + 1, 8, 0, MAX_TXO_DATA_SIZE);
+    my ($slash, $stake) = double_stake($inputs + 1, 8, 0, MAX_TXO_DATA_SIZE);
     $stake->fee = -1;
     cmp_ok($stake->size, '<=', MAX_TX_SIZE, "a stake of " . $stake->size . " bytes fits the size limit by itself");
     is($stake->stake_size, $stake->size + ($inputs + 1) * MAX_TXO_DATA_SIZE, "its size with the data of its inputs");
     cmp_ok($stake->stake_size, '>', MAX_TX_SIZE, "...is over the limit");
     isnt($stake->validate, 0, "...and the stake is rejected");
-    (undef, $stake) = double_stake($inputs - 1, 8, 0, MAX_TXO_DATA_SIZE);
+    cmp_ok($slash->size, '>', 2 * $stake->size + MAX_TX_SIZE, "the slashing tx would be " . $slash->size . " bytes for its two stakes");
+    ($slash, $stake) = double_stake($inputs - 1, 8, 0, MAX_TXO_DATA_SIZE);
     $stake->fee = -1;
     cmp_ok($stake->stake_size, '<=', MAX_TX_SIZE, "a stake of fewer such inputs is within the limit");
     is($stake->validate, 0, "...and is valid");
+    is($slash->validate, 0, "...and so is its slashing tx of " . $slash->size . " bytes");
 }
 
 # --- larger than any other transaction may be

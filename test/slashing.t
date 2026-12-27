@@ -29,8 +29,8 @@ my $scripthash = hash160($script);
 my $timeslot   = timeslot(GENESIS_TIME + 1000);
 
 sub make_coin {
-    my ($txid, $num, $value) = @_;
-    my $txo = QBitcoin::TXO->new_txo({ tx_in => $txid, num => $num, value => $value, scripthash => $scripthash, data => "" });
+    my ($txid, $num, $value, $data) = @_;
+    my $txo = QBitcoin::TXO->new_txo({ tx_in => $txid, num => $num, value => $value, scripthash => $scripthash, data => $data // "" });
     $txo->set_redeem_script($script) == 0 or die "set_redeem_script failed\n";
     return $txo;
 }
@@ -107,6 +107,34 @@ is($slashP->in->[0]->{txo}->value, 2000, "shared UTXO is the overlapping one");
 is($slashP->validate, 0, "partial-overlap slashing validates");
 is_deeply([ map { unpack("H*", $_->{prevouts}) } @{$slashP->slashing->proofs} ], [ map { unpack("H*", pack("Q<C", $_, 20)) } 1000, 4000 ],
     "each proof states the output only its stake spends");
+
+# the refund returns the coins where they were: to the same scripthash with the same
+# data, one output for each data of a scripthash, in the order of the data
+{
+    my @coins = (
+        make_coin(pack("H*", "e1" x 32), 0, 1000, "bb"),
+        make_coin(pack("H*", "e2" x 32), 0, 2000),
+        make_coin(pack("H*", "e3" x 32), 0, 4000, "aa"),
+        make_coin(pack("H*", "e4" x 32), 0, 8000, "bb"),
+        make_coin(pack("H*", "e5" x 32), 0, 16000),
+    );
+    my @stakes = (make_stake(\@coins, "\x11" x 32, "\xa1" x 32), make_stake(\@coins, "\x22" x 32, "\xb2" x 32));
+    my $slashD = QBitcoin::Slashing->new_tx(@stakes);
+    is_deeply([ map { [ unpack("H*", $_->scripthash), $_->data, $_->value ] } @{$slashD->out} ],
+        [ map { [ unpack("H*", $scripthash), @$_ ] } [ "", 16200 ], [ "aa", 3600 ], [ "bb", 8100 ] ],
+        "refund keeps the data of the slashed outputs, one output for each data");
+    is($slashD->fee, 3100, "the fine is taken from each refund");
+    is($slashD->validate, 0, "slashing tx with data in its refunds validates");
+    my $wire = Bitcoin::Serialized->new($slashD->serialize);
+    my $received = QBitcoin::Transaction->deserialize($wire);
+    is($received && unpack("H*", $received->hash), unpack("H*", $slashD->hash), "...and is the same from the wire");
+    my $no_data = QBitcoin::Slashing->new_tx(@stakes);
+    $no_data->out->[1]->{data} = "";
+    isnt($no_data->validate, 0, "refund without the data of the slashed output is rejected");
+    my $other = QBitcoin::Slashing->new_tx(@stakes);
+    @{$other->out}[1, 2] = @{$other->out}[2, 1];
+    isnt($other->validate, 0, "refunds in another order are rejected");
+}
 
 # weight: a slashing tx contributes the same age-weighted weight as a stake spending
 # the same UTXOs, so it can outweigh the stake it punishes.
