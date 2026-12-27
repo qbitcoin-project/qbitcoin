@@ -122,10 +122,19 @@ sub continues_best {
 # The ancestor of this block which has the transaction and is not in the best branch; if there is
 # no one, undef and the height of the fork: the best branch up to this height is the branch of
 # this block too. A block which is not in the pool is a stored one, i.e. of the best branch.
+# $branch is the known part of the branch, for a caller which goes along it block by block (see
+# validate_branch): its blocks which are not in the best branch, by hash, and the height of the
+# fork. Then the ancestors are not walked for each transaction.
 sub branch_confirmed {
     my $self = shift;
-    my ($tx_hash) = @_;
+    my ($tx_hash, $branch) = @_;
     my $tx = QBitcoin::Transaction->get($tx_hash);
+    if ($branch) {
+        foreach my $hash ($tx ? $tx->in_blocks : ()) {
+            return $branch->{blocks}->{$hash} if $branch->{blocks}->{$hash};
+        }
+        return (undef, $branch->{fork_height});
+    }
     my %in_block = map { $_ => 1 } $tx ? $tx->in_blocks : ();
     my $fork_height = $self->height - 1;
     for (my $block = $self->prev_block; $block && $block->is_cached; $block = $block->prev_block) {
@@ -250,6 +259,21 @@ sub receive {
         }
         Infof("Check alternate branch started with block %s height %u with weight %Lu (current best weight %Lu)",
             $new_best->hash_str, $new_best->height, $self->weight, $self->best_weight);
+    }
+
+    # So far the weight of the new branch is what its blocks declare. Check it by the contents
+    # of the branch before the best branch is touched: otherwise a single block with a false
+    # weight would make us unwind the best branch down to any stored height and confirm it again
+    if (my $bad_block = $new_best->validate_branch()) {
+        Debugf("Block %s height %u is incorrect in its branch, the best branch is not changed",
+            $bad_block->hash_str, $bad_block->height);
+        $bad_block->drop_branch();
+        if ($self->received_from) {
+            if ($self->received_from->connection) {
+                $self->received_from->abort("incorrect_block");
+            }
+        }
+        return -1;
     }
 
     # Reference slot for contesting a filled past slot: the timeslot of the last block in our

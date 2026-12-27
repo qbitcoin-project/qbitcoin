@@ -6,7 +6,8 @@ use strict;
 # transactions of the old branch as they were. The stored ones lost their database id:
 # the unwinding drops it (the rows are deleted when the branch is replaced), the revert
 # did not return it, and the node died later, when the old levels were freed from memory.
-# The branch here fails by its weight: the block claims much more than it has.
+# The branch here fails by a transaction which spends an output not confirmed in it: a block with
+# a false weight is rejected before the unwinding (see test/reorg-claimed-weight.t).
 
 use FindBin '$Bin';
 use lib ("$Bin/../lib", "$Bin/lib");
@@ -28,10 +29,8 @@ use QBitcoin::Transaction;
 
 my $protocol_module = Test::MockModule->new('QBitcoin::Protocol');
 $protocol_module->mock('send_message', sub { 1 });
-my %self_weight; # by block hash, for a block which claims another weight than it has
 my $block_module = Test::MockModule->new('QBitcoin::Block');
 $block_module->mock('static_reward', sub { 0 });
-$block_module->mock('self_weight', sub { $self_weight{$_[0]->hash} // QBitcoin::Test::BlockSerialize::mock_self_weight(@_) });
 $config->{regtest} = 1;
 
 blockchain_synced(1);
@@ -73,11 +72,16 @@ sub check_reverted {
 
 send_block(0, "a0", undef, 100);
 grow("a", 1 .. 8);
+# A transaction in the mempool and the one which spends it: a block with the second one only
+# is correct by itself, and its branch fails when the block is added to the best branch
+my $unconfirmed = make_tx(undef, 0);
+send_raw_tx($unconfirmed);
+my $spends_unconfirmed = make_tx($unconfirmed, 0);
+send_raw_tx($spends_unconfirmed);
 is(QBitcoin::Block->max_db_height, 8, "blocks stored");
 
 # The fork is at a stored block which is still in memory
-$self_weight{"b5"} = 1;
-send_block(5, "b5", "a4", 100000);
+send_block(5, "b5", "a4", 100000, $spends_unconfirmed);
 check_reverted("fork in memory", 8, 5 .. 8);
 ok(eval { grow("a", 9 .. 16); 1 }, "fork in memory: the old levels are freed")
     or diag($@);
@@ -86,8 +90,7 @@ is(cached($_), undef, "fork in memory: transaction of block $_ is freed") foreac
 
 # The fork is below the levels kept in memory: the unwinding loads the blocks from the database
 cmp_ok(QBitcoin::Block->min_incore_height, ">", 8, "blocks 7 and 8 are not in memory");
-$self_weight{"c8"} = 1;
-send_block(8, "c8", "a7", 10_000_000); # above any reorg penalty
+send_block(8, "c8", "a7", 10_000_000, $spends_unconfirmed); # above any reorg penalty
 check_reverted("fork below memory", 16, 8, 12, 16);
 ok(eval { grow("a", 17 .. 26); 1 }, "fork below memory: the old levels are freed")
     or diag($@);

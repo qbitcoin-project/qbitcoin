@@ -1698,15 +1698,16 @@ sub is_cached {
 }
 
 # Height (and time, if it is known here) of the block which confirmed the transaction of the output:
-# in the branch of the $block if it is set, otherwise in the best branch
+# in the branch of the $block if it is set, otherwise in the best branch. $branch is the known
+# part of the branch of the $block, see QBitcoin::Block::branch_confirmed
 sub txo_height {
     my $class = shift;
-    my ($txo, $block) = @_;
+    my ($txo, $block, $branch) = @_;
     my $block_time;
     my $block_height;
     my $fork_height;
     if ($block) {
-        (my $confirmed, $fork_height) = $block->branch_confirmed($txo->tx_in);
+        (my $confirmed, $fork_height) = $block->branch_confirmed($txo->tx_in, $branch);
         if ($confirmed) {
             return wantarray ? ($confirmed->height, $confirmed->time) : $confirmed->height;
         }
@@ -1733,9 +1734,9 @@ sub txo_height {
 
 sub txo_time {
     my $class = shift;
-    my ($txo, $block) = @_;
+    my ($txo, $block, $branch) = @_;
 
-    my ($block_height, $block_time) = $class->txo_height($txo, $block);
+    my ($block_height, $block_time) = $class->txo_height($txo, $block, $branch);
     if (!$block_time) {
         defined($block_height) or return undef;
         # The transaction was loaded from the database, so we can get block time from the blockchain
@@ -1746,14 +1747,16 @@ sub txo_time {
     return $block_time;
 }
 
+# The inputs are weighed by the blocks which confirm them: in the best branch, or in the branch of
+# the $block if its known part $branch is set (the branch is not the best one yet)
 sub stake_weight {
     my $self = shift;
-    my ($block) = @_;
+    my ($block, $branch) = @_;
     my $weight = 0;
     if ($self->is_stake) {
         my $class = ref $self;
         foreach my $in (map { $_->{txo} } @{$self->in}) {
-            my $in_block_time = $class->txo_time($in);
+            my $in_block_time = $class->txo_time($in, $branch ? ($block, $branch) : ());
             if (!defined($in_block_time)) {
                 Warningf("Can't get stake_weight for %s with unconfirmed input %s:%u",
                     $self->hash_str, $in->tx_in_str, $in->num);
@@ -1771,14 +1774,15 @@ sub stake_weight {
 # Weight a slashing transaction contributes to its block: the slashed stake UTXOs are
 # aged exactly like stake inputs (value * slot-age), so a slashing tx carries enough
 # weight to outweigh the equivocating stake it replaces. Returns undef if an input is
-# not yet confirmed (block self_weight is then recomputed later).
+# not yet confirmed (block self_weight is then recomputed later). The inputs are confirmed
+# in the best branch, or in the branch of the $block if its known part $branch is set.
 sub slashing_weight {
     my $self = shift;
-    my ($block_time) = @_;
+    my ($block_time, $block, $branch) = @_;
     my $weight = 0;
     my $class = ref $self;
     foreach my $in (map { $_->{txo} } @{$self->in}) {
-        my $in_block_time = $class->txo_time($in);
+        my $in_block_time = $class->txo_time($in, $branch ? ($block, $branch) : ());
         if (!defined($in_block_time)) {
             Warningf("Can't get slashing_weight for %s with unconfirmed input %s:%u",
                 $self->hash_str, $in->tx_in_str, $in->num);

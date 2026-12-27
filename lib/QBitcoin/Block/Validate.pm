@@ -181,6 +181,67 @@ sub validate {
     return "";
 }
 
+# Check a branch which is not the best one yet by its own contents, before the best branch is
+# unwound for it: the branch is chosen by the weight its blocks declare, and nothing signs it.
+# Nothing is changed here. $block is the first block of the branch above the fork, the next
+# ones are linked by next_block.
+# A transaction is confirmed in the branch by the best branch up to the fork or by a block of
+# the branch itself, and so an output is spent there. The conditions are those validate_chain()
+# fails on after the unwind, for all the weight is made of: each transaction is counted, a stake
+# and a slashing transaction are weighed by their inputs. The rest (an input of a transaction
+# without weight is not confirmed in the branch, the order of upgrades, a slashing of a light
+# stake) is left to validate_chain(): a branch gets there with the weight it really has.
+# Returns the first incorrect block of the branch.
+sub validate_branch {
+    my $block = shift;
+
+    my %branch = ( fork_height => $block->height - 1, blocks => {} );
+    my %included; # transactions of the branch
+    my %spent;    # outputs spent in the branch
+    for (; $block; $block = $block->next_block) {
+        # the transactions of the block are confirmed for its weight, as in validate_chain()
+        $branch{blocks}->{$block->hash} = $block;
+        foreach my $tx (@{$block->transactions}) {
+            if ($included{$tx->hash}++ || (defined($tx->block_height) && $tx->block_height <= $branch{fork_height})) {
+                Warningf("Transaction %s of block %s height %u is already included in its branch",
+                    $tx->hash_str, $block->hash_str, $block->height);
+                return $block;
+            }
+            next if skip_scripts();
+            foreach my $txo (map { $_->{txo} } @{$tx->in}) {
+                my $spent = $spent{$txo->key};
+                if (!$spent && $txo->tx_out && $txo->tx_out ne $tx->hash) {
+                    # Spent in the best branch; up to the fork it is the branch of the block too
+                    my $height;
+                    if (my $tx_out = QBitcoin::Transaction->get($txo->tx_out)) {
+                        $height = $tx_out->block_height;
+                    }
+                    elsif (my ($tx_hashref) = QBitcoin::Transaction->fetch(hash => $txo->tx_out)) {
+                        $height = $tx_hashref->{block_height};
+                    }
+                    $spent = $txo->tx_out if defined($height) && $height <= $branch{fork_height};
+                }
+                if ($spent) {
+                    Warningf("Double spend for transaction output %s:%u: first in transaction %s, second in %s, block %s from %s",
+                        $txo->tx_in_str, $txo->num, $block->hash_str($spent), $tx->hash_str, $block->hash_str,
+                        $block->received_from ? $block->received_from->peer->id : "me");
+                    return $block;
+                }
+                $spent{$txo->key} = $tx->hash;
+            }
+        }
+        next if skip_scripts();
+        my $self_weight = $block->self_weight(\%branch)
+            // return $block; # an input of the stake or of a slashing is not confirmed in the branch
+        my $prev_weight = $block->prev_block ? $block->prev_block->weight : 0;
+        if ($self_weight + $prev_weight != $block->weight) {
+            Warningf("Incorrect weight for block %s: %Lu != %Lu", $block->hash_str, $block->weight, $self_weight + $prev_weight);
+            return $block;
+        }
+    }
+    return undef;
+}
+
 sub validate_chain {
     my $block = shift;
 

@@ -56,8 +56,12 @@ sub branch_height {
     return $self->height;
 }
 
+# $branch is the known part of the branch of the block if the branch is not the best one yet
+# (see QBitcoin::Block::Validate::validate_branch): the stake and slashing inputs are weighed by
+# the blocks which confirm them in this branch. Without it they are weighed by the best branch.
 sub self_weight {
     my $self = shift;
+    my ($branch) = @_;
     if (!defined $self->{self_weight}) {
         # The weight of a block below the last checkpoint (skip_scripts) or loaded from the
         # database is taken from its header: the chain there is settled or was verified when
@@ -70,7 +74,7 @@ sub self_weight {
             $self->{self_weight} = $self->weight - ($prev ? $prev->weight : 0);
         }
         elsif (@{$self->transactions}) {
-            if (defined(my $stake_weight = $self->transactions->[0]->stake_weight($self))) {
+            if (defined(my $stake_weight = $self->transactions->[0]->stake_weight($self, $branch))) {
                 my $weight = $stake_weight + @{$self->transactions};
                 my $ok = 1;
                 # coinbase increases block weight
@@ -81,7 +85,7 @@ sub self_weight {
                     elsif ($transaction->is_slashing) {
                         # The slashed stake inputs count toward block weight exactly like
                         # stake inputs, so a slashing tx can outweigh the stake it punishes.
-                        my $w = $transaction->slashing_weight($self->time);
+                        my $w = $transaction->slashing_weight($self->time, $self, $branch);
                         if (!defined $w) {
                             $ok = 0;
                             last;
