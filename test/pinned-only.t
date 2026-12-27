@@ -69,17 +69,25 @@ $conn_out = make_connection(direction => DIR_OUT);
 $conn_out->protocol->startup();
 is(sent_adv_port($conn_out), 0, "port 0 advertised in pinned-only mode");
 
-# Peer addresses from an "addr" message are not stored in pinned-only mode
+# "getaddr" is not sent after a greeting in pinned-only mode (and is sent without it),
+# so an "addr" message is not an answer to anything there
 my $learned_ip = IPV6_V4_PREFIX . pack("C4", 198, 51, 100, 1);
 my $conn = make_connection();
 recv_version($conn) == 0 or BAIL_OUT("greeting failed");
+ok(index($conn->sendbuf, "getaddr") == -1, "getaddr not sent in pinned-only mode");
 $conn->protocol->command("addr");
-is($conn->protocol->cmd_addr(pack("Ca16n", 1, $learned_ip, 7001)), 0, "addr message accepted in pinned-only mode");
+is($conn->protocol->cmd_addr(pack("Ca16n", 1, $learned_ip, 7001)), -1, "unrequested addr message rejected in pinned-only mode");
 ok(!(grep { $_->ip eq $learned_ip } QBitcoin::Peer->get_all(PROTOCOL_QBITCOIN)),
     "peer from addr message not stored in pinned-only mode");
 
-# "getaddr" is not sent after a greeting in pinned-only mode (and is sent without it)
-ok(index($conn->sendbuf, "getaddr") == -1, "getaddr not sent in pinned-only mode");
+# Peer addresses from a "vernak" message (a pinned peer is at capacity) are not stored in pinned-only mode
+$conn = make_connection(direction => DIR_OUT);
+$conn->protocol->command("vernak");
+is($conn->protocol->cmd_vernak(pack("Ca16n", 1, $learned_ip, 7001)), -1, "connection is closed by vernak");
+$conn->disconnect();
+ok(!(grep { $_->ip eq $learned_ip } QBitcoin::Peer->get_all(PROTOCOL_QBITCOIN)),
+    "peer from vernak message not stored in pinned-only mode");
+
 delete $config->{pinned_only};
 $conn = make_connection();
 recv_version($conn) == 0 or BAIL_OUT("greeting failed");
@@ -87,7 +95,7 @@ ok(index($conn->sendbuf, "getaddr") != -1, "getaddr sent without pinned-only");
 $conn->protocol->command("addr");
 is($conn->protocol->cmd_addr(pack("Ca16n", 1, $learned_ip, 7001)), 0, "addr message accepted without pinned-only");
 ok((grep { $_->ip eq $learned_ip } QBitcoin::Peer->get_all(PROTOCOL_QBITCOIN)),
-    "peer from addr message stored without pinned-only");
+    "peer from addr message known without pinned-only");
 
 # Outgoing connections: only pinned peers are dialed in pinned-only mode.
 # The peer learned from the addr message above is a dial candidate without pinned-only.

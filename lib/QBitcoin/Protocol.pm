@@ -39,9 +39,10 @@ use strict;
 # Use "ping emempool" -> "pong emempool" for set mempool_synced state, this means all mempool transactions requested and sent
 
 # >> getaddr
-# << addr <count> <ip:16 port:2> ...  (peer address exchange)
+# << addr <count> <ip:16 port:2> ...  (peer address exchange; only as the answer to getaddr, one for a request)
 
 # << vernak <count> <ip:16 port:2> ...  (rejection with peer list, sent instead of verack when at capacity)
+# Up to MAX_ADDR_PEERS addresses in "addr" and "vernak"
 
 # If our last known block height less than height_by_time, then batch request all blocks with height from last known to max available
 
@@ -79,6 +80,7 @@ use constant {
 };
 
 mk_accessors(qw(has_weight best_block_hash reject_with_peers protocol_version remote_nonce));
+mk_accessors(qw(addr_requested)); # our "getaddr" is sent, and its answer ("addr") has not come yet
 
 sub type_id() { PROTOCOL_QBITCOIN }
 
@@ -203,7 +205,11 @@ sub cmd_version {
         my $adv_port_trusted = defined($nonce) ? $adv_port : undef;
         if (defined($adv_port_trusted) && !$adv_port_trusted) {
             # The peer explicitly advertises port 0: it does not accept incoming connections,
-            # do not store it - useless for dial-back and for announcing to other peers
+            # do not store it - useless for dial-back and for announcing to other peers.
+            # It is stored on disconnect if it has got a reputation by then, as a record
+            # without a port (see QBitcoin::Connection::disconnect); a known record keeps
+            # its port: another node may accept connections on the same (NAT) address
+            $self->peer->port(0) if !$self->peer->is_registered;
         }
         else {
             my $peer = $self->peer->persist();
@@ -211,7 +217,10 @@ sub cmd_version {
                 $self->peer($peer);
                 $self->connection->peer($peer);
             }
-            $peer->update(port => $adv_port_trusted) if $adv_port_trusted && $peer->port != $adv_port_trusted;
+            # The port of a configured peer is set by the configuration only: the peer may be
+            # reachable by another port than the one it listens on (port forwarding)
+            $peer->update(port => $adv_port_trusted)
+                if $adv_port_trusted && $peer->port != $adv_port_trusted && !$peer->pinned && !$peer->hidden;
         }
     }
     $self->peer->nonce($nonce) if defined $nonce;
@@ -262,14 +271,16 @@ sub update_peer_hostname {
     }
 }
 
-# Request peer addresses if we don't have enough peers;
+# Request peer addresses if we don't have enough peers, once per connection;
 # useless in pinned-only mode where learned peers are never dialed
 sub request_peer_addresses {
     my $self = shift;
     return if $config->{pinned_only};
+    return if defined $self->addr_requested;
     my @known_peers = grep { $_->reputation > 0 } QBitcoin::Peer->get_all(PROTOCOL_QBITCOIN);
     if (@known_peers < MIN_CONNECTIONS * 2) {
         $self->send_message("getaddr", "");
+        $self->addr_requested = 1;
     }
 }
 
@@ -735,10 +746,8 @@ sub process_tx {
                 if ($recv_peer) {
                     $recv_peer->add_reputation($tx->up ? 200 : 2);
                 }
-                if ($tx->rcvd && $tx->rcvd ne "\x00"x16 && (!$recv_peer || $recv_peer->ip ne $tx->rcvd)
-                    && !$config->{pinned_only}) { # do not learn peers from the relayed origin in pinned-only mode
-                    my $src_peer = QBitcoin::Peer->get_or_create(type_id => PROTOCOL_QBITCOIN, ip => $tx->rcvd);
-                    $src_peer->add_reputation($tx->up ? 100 : 1) if $src_peer;
+                if ($tx->rcvd && $tx->rcvd ne "\x00"x16 && (!$recv_peer || $recv_peer->ip ne $tx->rcvd)) {
+                    QBitcoin::Peer->origin_credit($tx->rcvd, $tx->up ? 100 : 1);
                 }
                 # Regenerate our block for the current timeslot to include this paid
                 # transaction and claim its reward by staking (see Generate::restake_for_tx)
@@ -1206,17 +1215,15 @@ sub _parse_peer_list {
         return -1;
     }
     my $count = unpack("C", substr($data, 0, 1));
-    if (length($data) != 1 + $count * 18) {
+    # no node sends more than MAX_ADDR_PEERS addresses, see _pack_peer_list
+    if (length($data) != 1 + $count * 18 || $count > MAX_ADDR_PEERS) {
         Errf("Incorrect peer list from %s: length %u, count %u", $self->peer->id, length($data), $count);
         $self->abort("incorrect_params");
         return -1;
     }
-    if (!$config->{pinned_only}) { # in pinned-only mode learned peers are never dialed, do not store them
-        for (my $i = 0; $i < $count; $i++) {
-            my ($ip, $port) = unpack("a16n", substr($data, 1 + $i * 18, 18));
-            QBitcoin::Peer->get_or_create(type_id => PROTOCOL_QBITCOIN, ip => $ip, port => $port);
-        }
-    }
+    # The addresses are words of the peer: they make candidates for a dial and change nothing
+    # in the peers we know, see QBitcoin::Peer::learn
+    QBitcoin::Peer->learn(map { [ unpack("a16n", substr($data, 1 + $_ * 18, 18)) ] } 0 .. $count - 1);
     return $count;
 }
 
@@ -1226,6 +1233,12 @@ sub send_addr   { $_[0]->send_message("addr",   $_[0]->_pack_peer_list) }
 sub cmd_vernak {
     my $self = shift;
     my ($data) = @_;
+    # It is the answer to our "version" instead of "verack"; a node which called us has nothing to reject
+    if ($self->connection->direction != DIR_OUT || $self->greeted) {
+        Errf("Unexpected vernak from %s peer %s", $self->type, $self->peer->id);
+        $self->abort("protocol_error");
+        return -1;
+    }
     my $count = $self->_parse_peer_list($data);
     return -1 if $count < 0;
     Infof("Received vernak with %u peer addresses from %s", $count, $self->peer->id);
@@ -1250,6 +1263,13 @@ sub cmd_getaddr {
 sub cmd_addr {
     my $self = shift;
     my ($data) = @_;
+    # A node sends "addr" only as the answer to "getaddr" (see cmd_getaddr), one for a request
+    if (!$self->addr_requested) {
+        Errf("Unrequested addr from %s peer %s", $self->type, $self->peer->id);
+        $self->abort("protocol_error");
+        return -1;
+    }
+    $self->addr_requested = 0;
     my $count = $self->_parse_peer_list($data);
     return -1 if $count < 0;
     Debugf("Received addr with %u peer addresses from %s", $count, $self->peer->id);

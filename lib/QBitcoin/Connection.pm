@@ -83,7 +83,11 @@ sub disconnect {
                 $self->protocol->drop_pending();
             }
             $self->protocol->syncing(0); # allow to free non-best blocks and branches received in this connection
-            # TODO: update peer data
+            # A greeted peer which is not stored (it accepts no connections, or there was no
+            # room for it): its reputation, the penalties first of all, must outlive the connection
+            if ($self->protocol->greeted && !$self->peer->in_db && $self->peer->{reputation}) {
+                $self->peer->persist();
+            }
         }
         else {
             # Debugf("Disconnected from %s API client %s:%u", $self->type, $self->ip, $self->port);

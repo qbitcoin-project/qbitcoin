@@ -46,7 +46,10 @@ mk_accessors(qw(in_db)); # true when the peer is stored in the database (not a t
 mk_accessors(qw(nonce));
 mk_accessors(qw(config_name)); # the name the peer is configured by ("peer"/"hidden-peer" options), when it is a DNS name
 
-my @PEERS; # by type_id and ip
+# The registry of known peers, by type_id and ip. A record is either stored in the database
+# (in_db) or kept in memory only: an address named by another peer (see learn()) is just a
+# candidate for a dial until we reach it ourselves.
+my @PEERS;
 
 sub new {
     my $class = shift;
@@ -68,6 +71,14 @@ sub load {
     }
 }
 
+sub default_port {
+    my ($type_id) = @_;
+    return getservbyname(lc PROTOCOL2NAME->{$type_id}, 'tcp') //
+        ($type_id == PROTOCOL_QBITCOIN ? PORT : BTC_PORT);
+}
+
+# For the configuration and for our own connections only. An address named by another peer
+# goes to learn(): it must never change a known record.
 sub get_or_create {
     my $class = shift;
     my $args = @_ == 1 ? $_[0] : { @_ };
@@ -90,16 +101,21 @@ sub get_or_create {
         Errf("Neither peer ip nor host is specified");
         return ();
     }
-    my $port = $args->{port} //
-        getservbyname(lc PROTOCOL2NAME->{$args->{type_id}}, 'tcp') //
-        ($args->{type_id} == PROTOCOL_QBITCOIN ? PORT : BTC_PORT);
+    # The port of a known peer is changed only by a caller that names it: the configuration
+    # (a host, its port is the default one if not specified) or an explicit port. A caller that
+    # only has the address (an incoming connection) knows nothing about the listening port,
+    # and must not reset the stored one to the default.
+    my $port_named = defined($args->{port}) || defined($args->{host});
+    my $port = $args->{port} // default_port($args->{type_id});
     $class->load();
     my @peers;
     foreach my $ip (@ip) {
         if (my $peer = $PEERS[$args->{type_id}]->{$ip}) {
-            $peer->update(port => $port) if $peer->port != $port;
+            $peer->update(port => $port) if $port_named && $peer->port != $port;
             $peer->update(pinned => $args->{pinned}) if defined($args->{pinned}) && $args->{pinned} != $peer->pinned;
             $peer->update(hidden => $args->{hidden}) if defined($args->{hidden}) && $args->{hidden} != $peer->hidden;
+            # A learned address is kept in memory only; once it is named by the configuration it is stored
+            $peer->persist() if !$peer->in_db && !$args->{transient};
             push @peers, $peer;
         }
         elsif ($args->{transient}) {
@@ -141,16 +157,103 @@ sub get_or_create {
     return wantarray ? @peers : $peers[0];
 }
 
-# Store a transient (incoming-connection) peer into the database after a successful greeting.
-# Returns the canonical persisted peer object (may differ from $self if it became known meanwhile).
+# An address named by another peer: the list of an "addr" or "vernak" message ([ ip, port ]), or
+# the origin of a relayed block or transaction ([ ip ], the port is unknown: the default one).
+# Nothing proves it, so it only makes a candidate for a dial, kept in memory until we reach
+# it ourselves (see connect_success) or it connects to us (see persist). A known record is
+# never changed by it. A non-public address or port 0 is of no use here: an honest node
+# announces neither (see is_announceable, announce_origin_ip), and private peers are set by
+# the configuration. Returns the number of the new candidates.
+sub learn {
+    my $class = shift;
+    return 0 if $config->{pinned_only}; # learned peers are never dialed there, do not keep them
+    $class->load();
+    my $known = $PEERS[PROTOCOL_QBITCOIN];
+    my (@new, %seen);
+    foreach my $addr (@_) {
+        my ($ip, $port) = @$addr;
+        $port //= default_port(PROTOCOL_QBITCOIN);
+        next if !$port || $known->{$ip} || $seen{$ip}++ || !is_public_ip($ip);
+        push @new, [ $ip, $port ];
+    }
+    @new or return 0;
+    my $room = $class->unverified_room(PROTOCOL_QBITCOIN, scalar @new);
+    splice(@new, $room) if @new > $room;
+    my $time = time();
+    foreach my $addr (@new) {
+        $known->{$addr->[0]} = $class->new(
+            type_id         => PROTOCOL_QBITCOIN,
+            ip              => $addr->[0],
+            port            => $addr->[1],
+            create_time     => $time,
+            update_time     => $time,
+            failed_connects => 0,
+            reputation      => 0,
+            hidden          => 0,
+            pinned          => 0,
+            in_db           => 0,
+        );
+    }
+    return scalar @new;
+}
+
+# A peer we have not reached ourselves and which is not set by the configuration: an address
+# learned from another peer, or a peer that connected to us and claims to accept connections.
+sub is_unverified {
+    my $self = shift;
+    return !$self->pinned && !$self->hidden && !defined($self->last_success_time);
+}
+
+sub is_registered {
+    my $self = shift;
+    return @PEERS && ($PEERS[$self->type_id]->{$self->ip} // 0) == $self;
+}
+
+# The number of unverified records is limited by MAX_UNVERIFIED_PEERS: they are made by words
+# of any peer or by any incoming connection, and every pass of the main loop walks the table.
+# Over the limit a new record takes the place of an unverified one we have already failed to
+# reach and know nothing else about (no reputation). Returns how many of the $count wanted
+# records may be added; verified and configured peers and those with a reputation stay.
+sub unverified_room {
+    my $class = shift;
+    my ($type_id, $count) = @_;
+    my @unverified = grep { $_->is_unverified } values %{$PEERS[$type_id]};
+    my $room = MAX_UNVERIFIED_PEERS - @unverified;
+    return $count if $room >= $count;
+    $room = 0 if $room < 0;
+    my @replaceable = sort { $b->failed_connects <=> $a->failed_connects || $a->last_activity_time <=> $b->last_activity_time }
+        grep { $_->failed_connects && !$_->{reputation} } @unverified;
+    foreach my $peer (@replaceable) {
+        next if $peer->conn_state != STATE_DISCONNECTED;
+        Debugf("Forget unreachable %s peer %s, too many unverified peers", $peer->type, $peer->id);
+        $peer->remove();
+        last if ++$room >= $count;
+    }
+    return $room;
+}
+
+# Store the peer into the database: a transient (incoming-connection) peer after a successful
+# greeting, or a learned address once we have reached it or it has connected to us.
+# Returns the canonical peer object: it differs from $self if the address became known while
+# the connection was in progress, and it is not stored (is $self with in_db unset) if there
+# is no room for one more unverified peer.
 # The caller updates the port itself if it has a trustworthy one (see cmd_version).
 sub persist {
     my $self = shift;
-    return $self if $self->in_db;
     $self->load();
-    if (my $existing = $PEERS[$self->type_id]->{$self->ip}) {
-        # Became known (e.g. via addr/tx) while the handshake was in progress: adopt the stored record
-        return $existing;
+    my $registered = $PEERS[$self->type_id]->{$self->ip};
+    if ($registered && $registered != $self) {
+        # Became known (e.g. via addr/tx) while the connection was in progress: adopt that
+        # record, with the reputation the peer has got on this connection
+        if (my $reputation = $self->reputation) {
+            $registered->add_reputation($reputation);
+            $self->reputation(0);
+        }
+        return $registered->persist();
+    }
+    return $self if $self->in_db;
+    if (!$registered && $self->is_unverified && !$self->unverified_room($self->type_id, 1)) {
+        return $self;
     }
     $self->{reputation} = $self->reputation; # materialize the decay before moving its anchor
     $self->update_time(time());
@@ -219,6 +322,21 @@ sub add_reputation {
     $self->update(update_time => time(), reputation => $reputation + $increment);
 }
 
+# The origin of a relayed block or transaction is a word of the peer that relayed it. So it
+# credits only a peer we have reached ourselves and have not penalized; an unknown address
+# becomes a candidate for a dial, with no reputation.
+sub origin_credit {
+    my $class = shift;
+    my ($ip, $increment) = @_;
+    $class->load();
+    if (my $peer = $PEERS[PROTOCOL_QBITCOIN]->{$ip}) {
+        $peer->add_reputation($increment) if defined($peer->last_success_time) && $peer->reputation >= 0;
+    }
+    else {
+        $class->learn([ $ip ]);
+    }
+}
+
 sub decrease_reputation {
     my $self = shift;
     my $decrement = shift // DEFAULT_DECREASE;
@@ -269,6 +387,7 @@ sub is_connect_allowed {
     return 0 if $self->conn_state != STATE_DISCONNECTED;
     return 0 if $self->node_connected;
     return 0 if $self->status & PEER_STATUS_NOCALL;
+    return 0 if !$self->port; # the peer said it accepts no connections (port 0 in its "version")
     if ($self->failed_connects) {
         my $period = $self->failed_connects >= 10 ? 10 * 2**10 : 10 * 2**$self->failed_connects;
         return 0 if time() - ($self->last_fail_time // $self->update_time) < $period;
@@ -286,6 +405,8 @@ sub failed_connect {
 sub connect_success {
     my $self = shift;
     $self->update(last_success_time => time(), $self->failed_connects ? (failed_connects => 0) : ());
+    # A learned address we have reached is our own knowledge from now on
+    $self->persist() if !$self->in_db && $self->is_registered;
 }
 
 # True for IPs that must never be announced to other peers: private, loopback, link-local, etc.
@@ -339,6 +460,7 @@ sub is_announceable {
 sub need_probe {
     my $self = shift;
     my ($now) = @_;
+    return 0 if $self->is_hidden_addr; # never announced, so nothing to confirm
     return 0 unless $self->is_connect_allowed;
     if ($self->failed_connects >= PEER_PROBE_DEAD_FAILS && defined($self->last_fail_time)) {
         # A long-dead peer: probing more often than once per day is a waste; regular outgoing
@@ -366,15 +488,17 @@ sub last_activity_time {
 # confirmed still unreachable by several failed connects since that activity. The failed-connects
 # requirement also prevents mass expiry right after our own node was down for a long time: each
 # peer gets fresh connect attempts before it may be removed.
+# A record without a port is never dialed: it only keeps the reputation of a peer that accepts
+# no connections, and expires by the inactivity alone.
 sub is_expired {
     my $self = shift;
     my ($now) = @_;
-    return 0 if !$self->in_db;
     return 0 if $self->pinned || $self->hidden;
     return 0 if $self->conn_state != STATE_DISCONNECTED;
-    return 0 if $self->failed_connects < PEER_EXPIRE_MIN_FAILS;
     my $last_activity = $self->last_activity_time;
     return 0 if $now - $last_activity < PEER_EXPIRE_PERIOD;
+    return 1 if !$self->port;
+    return 0 if $self->failed_connects < PEER_EXPIRE_MIN_FAILS;
     return defined($self->last_fail_time) && $self->last_fail_time >= $last_activity;
 }
 
@@ -386,7 +510,7 @@ sub remove {
         QBitcoin::ORM::delete($self);
         $self->{in_db} = 0;
     }
-    delete $PEERS[$self->type_id]->{$self->ip} if @PEERS;
+    delete $PEERS[$self->type_id]->{$self->ip} if $self->is_registered;
 }
 
 # Which origin IP to advertise when re-announcing a block/transaction.
