@@ -38,10 +38,10 @@ use strict;
 # the number of such inputs), so two stakes of the same inputs add nothing to the proofs.
 #
 # The slashing transaction then spends the shared (equivocated) UTXOs WITHOUT a
-# signature and refunds each owner scripthash its value minus SLASHING_FINE; the fine
-# becomes the transaction fee (into the reward fund). Refund outputs are plain outputs
-# at the owner's scripthash and so are subject to the same STAKE_MATURITY spend lock as
-# stake outputs (enforced for the spender in check_input_script).
+# signature and refunds their value minus SLASHING_FINE where it was: to the same
+# scripthash with the same data; the fine becomes the transaction fee (into the reward
+# fund). Refund outputs are plain outputs and so are subject to the same STAKE_MATURITY
+# spend lock as stake outputs (enforced for the spender in check_input_script).
 #
 # A refund can be spent ONLY by a standard (or tokens) transaction: staking it again is
 # consensus-invalid (Transaction::validate), and so is slashing it again
@@ -162,23 +162,32 @@ sub _block_sign_data {
 # --- building (from two in-memory conflicting stakes) -----------------------
 
 # Deterministic refund outputs for a list of slashed input TXOs: one output per
-# scripthash (sorted), value = total minus the fine. Used by both builder and
-# validator so the resulting transaction is byte-identical everywhere.
+# scripthash and data of the inputs (sorted by the scripthash, then by the data),
+# value = total minus the fine. Used by both builder and validator so the resulting
+# transaction is byte-identical everywhere.
+# The data is returned as it was. What it means is not known here: it marks the output
+# for its owner, and where the script of an output can read its data, a refund without
+# it could be spent in another way than the slashed output, or in no way at all.
+# The stakes do not carry the data of the outputs they spend, see
+# Transaction::stake_size for the size limit.
 sub canonical_outputs {
     my $class = shift;
     my ($inputs) = @_;
     my %sum;
     foreach my $txo (map { $_->{txo} } @$inputs) {
-        $sum{$txo->scripthash} += $txo->value;
+        $sum{$txo->scripthash}->{$txo->data // ""} += $txo->value;
     }
     my @out;
     foreach my $sh (sort keys %sum) {
-        my $fine = int($sum{$sh} * SLASHING_FINE_NUM / SLASHING_FINE_DEN);
-        push @out, QBitcoin::TXO->new_txo({
-            value      => $sum{$sh} - $fine,
-            scripthash => $sh,
-            data       => "",
-        });
+        foreach my $data (sort keys %{$sum{$sh}}) {
+            my $sum = $sum{$sh}->{$data};
+            my $fine = int($sum * SLASHING_FINE_NUM / SLASHING_FINE_DEN);
+            push @out, QBitcoin::TXO->new_txo({
+                value      => $sum - $fine,
+                scripthash => $sh,
+                data       => $data,
+            });
+        }
     }
     return @out;
 }
@@ -456,8 +465,8 @@ sub _snapshot_stake {
 
 # A detached copy of a chain txo: same identity (tx_in, num) and payload, but a separate
 # object absent from the %TXO cache. Keeps everything the slashing code needs later:
-# key() for observe(), redeem_script for the evidence serialization, value/scripthash
-# for the canonical refund outputs.
+# key() for observe(), redeem_script for the evidence serialization, value, scripthash
+# and data for the canonical refund outputs.
 sub _detached_txo {
     my ($txo) = @_;
     my $copy = QBitcoin::TXO->new_txo({
