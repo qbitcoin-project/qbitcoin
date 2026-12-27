@@ -7,9 +7,12 @@ use Test::MockModule;
 use QBitcoin::Const;
 use QBitcoin::Config;
 use QBitcoin::BlockchainParams;
+# A test with real upgrades sets it in BEGIN before this module is loaded:
+# UPGRADE_POW stays as the blockchain has it
+our $KEEP_UPGRADE_POW;
 BEGIN {
     no warnings 'redefine';
-    *QBitcoin::BlockchainParams::UPGRADE_POW  = sub () { 0 };
+    *QBitcoin::BlockchainParams::UPGRADE_POW  = sub () { 0 } unless $KEEP_UPGRADE_POW;
     *QBitcoin::BlockchainParams::GENESIS_TIME = sub () { 1767220000 };
 };
 use QBitcoin::Block;
