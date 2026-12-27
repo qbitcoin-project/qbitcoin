@@ -625,7 +625,12 @@ sub main_loop {
 # to read the request and to answer that the node is overloaded (see
 # QBitcoin::HTTP::receive), so the client knows the reason and may retry later. The
 # number of such connections has the same limit; over it undef is returned, and the
-# connection is just closed
+# connection is just closed.
+# It is a request that takes a place, not a connection which has not sent one yet:
+# such a connection gives its place to the new one, the one which is silent for the
+# longest time first. So those who connect and send nothing, or send slowly, keep no
+# one out. A served connection which gives way becomes one to be refused, a refused
+# one is closed
 sub api_connection_slot {
     my ($type_id, $limit, $peer_ip) = @_;
     my ($served, $refused) = (0, 0);
@@ -634,12 +639,39 @@ sub api_connection_slot {
     }
     return 0 if $served < $limit;
     my $type = PROTOCOL2NAME->{$type_id};
+    if (my $silent = silent_connection($type_id, 0)) {
+        Warningf("Too many %s connections (%u), %s which has sent no request gives way to %s",
+            $type, $served, $silent->ip, $peer_ip);
+        $silent->protocol->overloaded = 1;
+        # It is one of them now, so there is one to close
+        silent_connection($type_id, 1)->disconnect() if $refused >= $limit;
+        return 0;
+    }
     if ($refused < $limit) {
         Warningf("Too many %s connections (%u), refuse the request from %s", $type, $served, $peer_ip);
         return 1;
     }
+    if (my $silent = silent_connection($type_id, 1)) {
+        Warningf("Too many %s connections (%u and %u being refused), refuse the request from %s instead of silent %s",
+            $type, $served, $refused, $peer_ip, $silent->ip);
+        $silent->disconnect();
+        return 1;
+    }
     Warningf("Too many %s connections (%u and %u being refused), reject from %s", $type, $served, $refused, $peer_ip);
     return undef;
+}
+
+# The RPC or REST connection, among the served or among the refused ones, which waits
+# for its request to come for the longest time; undef if all of them have sent theirs
+sub silent_connection {
+    my ($type_id, $overloaded) = @_;
+    my $silent;
+    foreach my $connection (grep { $_->type_id == $type_id } QBitcoin::ConnectionList->list()) {
+        my $protocol = $connection->protocol;
+        next if $protocol->request_read || ($protocol->overloaded ? 1 : 0) != $overloaded;
+        $silent = $connection if !$silent || $silent->protocol->update_time > $protocol->update_time;
+    }
+    return $silent;
 }
 
 # accept() on a listening socket reported readable by select(). Returns the packed peer
