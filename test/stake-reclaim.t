@@ -7,6 +7,8 @@ use strict;
 # its data, so the stake must pay its value to the address of the reclaim key:
 # an output back at the shared scripthash without the reclaim id can be spent by
 # nobody. Signatures and wallet roles are the real ones here.
+# The refund of a slashed reclaim output is an output with the same data, a reclaim
+# output of the same key again.
 
 use FindBin '$Bin';
 use lib ("$Bin/../lib", "$Bin/lib");
@@ -24,6 +26,7 @@ use QBitcoin::TXO;
 use QBitcoin::Transaction;
 use QBitcoin::Coins;
 use QBitcoin::Generate;
+use QBitcoin::Slashing;
 
 $config->{regtest} = 1;
 
@@ -56,7 +59,8 @@ my $transaction_module = Test::MockModule->new('QBitcoin::Transaction');
 # The outputs made by create_utxo are confirmed "age" seconds ago by a standard
 # transaction; any other output is the one of a stake just built
 $transaction_module->mock('txo_time', sub { $_[1]->tx_in =~ /^age:(\d+):/ ? $timeslot - $1 : $timeslot });
-$transaction_module->mock('type_by_hash', sub { $_[1] =~ /^age:/ ? TX_TYPE_STANDARD : TX_TYPE_STAKE });
+my %tx_type; # the other transactions by hash
+$transaction_module->mock('type_by_hash', sub { $tx_type{$_[1]} // ($_[1] =~ /^age:/ ? TX_TYPE_STANDARD : TX_TYPE_STAKE) });
 
 my $utxo_id = 0;
 sub clear_utxo {
@@ -191,6 +195,60 @@ is_deeply(out_by_scripthash($tx), { $sh_a => 100050 }, "separate, two keys: the 
     is($tx ? scalar(@{$tx->in}) : 0, 0, "genesis key: reclaim output is not staked");
     $out = $tx ? out_by_scripthash($tx) : {};
     ok(!exists $out->{$sh_g} && !exists $out->{QBT_DOWNGRADE_SCRIPTHASH()}, "genesis key: nothing paid to the genesis or the shared scripthash");
+}
+
+# Two stakes of the same reclaim outputs for different blocks: the slashing transaction
+# returns each of them to its scripthash with its data, so the reclaim key spends the
+# refund as it spent the slashed output. Outputs of one key at one script are one refund.
+{
+    $config->{reward_to} = "union";
+    clear_utxo();
+    my $freeze_data = reclaim_data($addr_a, $btc_spk);
+    create_utxo(100000, DOWNGRADE_FREEZE_SEC + 600, QBT_FREEZE_SCRIPTHASH,    $freeze_data);
+    create_utxo(60000,  DOWNGRADE_OUTPUT_SEC + 600, QBT_DOWNGRADE_SCRIPTHASH, reclaim_data($addr_a));
+    create_utxo(30000,  DOWNGRADE_OUTPUT_SEC + 600, QBT_DOWNGRADE_SCRIPTHASH, reclaim_data($addr_b));
+    create_utxo(10000,  DOWNGRADE_OUTPUT_SEC + 700, QBT_DOWNGRADE_SCRIPTHASH, reclaim_data($addr_b));
+    my @stakes = map { QBitcoin::Generate::make_stake_tx(50, $_->[0] . pack("N", $timeslot) . $_->[1], $timeslot) }
+        [ "\x11" x 32, "\xa1" x 32 ], [ "\x22" x 32, "\xb2" x 32 ];
+    is(scalar(@{$_->in}), 4, "double stake: all the reclaim outputs staked") foreach @stakes;
+    my $slash = QBitcoin::Slashing->new_tx(@stakes);
+    ok($slash, "double stake: slashing tx built");
+    my %want = (
+        QBT_FREEZE_SCRIPTHASH    . $freeze_data           => 90000,
+        QBT_DOWNGRADE_SCRIPTHASH . reclaim_data($addr_a) => 54000,
+        QBT_DOWNGRADE_SCRIPTHASH . reclaim_data($addr_b) => 36000,
+    );
+    is_deeply({ map { unpack("H*", $_->scripthash . $_->data) => $_->value } @{$slash->out} },
+        { map { unpack("H*", $_) => $want{$_} } keys %want },
+        "double stake: each reclaim output is refunded to its scripthash with its data");
+    $tx_type{$slash->hash} = TX_TYPE_SLASHING;
+    clear_utxo();
+    foreach my $num (0 .. $#{$slash->out}) {
+        my $out = $slash->out->[$num];
+        my $case = "refund at the " . ($out->scripthash eq QBT_FREEZE_SCRIPTHASH ? "freeze" : "downgrade") . " script, output $num";
+        my $csv_sec = $out->scripthash eq QBT_FREEZE_SCRIPTHASH ? DOWNGRADE_FREEZE_SEC : DOWNGRADE_OUTPUT_SEC;
+        my $refund = QBitcoin::TXO->new_txo(
+            value      => $out->value,
+            num        => $num,
+            tx_in      => $slash->hash,
+            tx_out     => undef,
+            scripthash => $out->scripthash,
+            data       => $out->data,
+        );
+        ok($refund->my_roles, "$case: belongs to the wallet");
+        ok(!QBitcoin::Transaction->txo_stakeable($refund), "$case: is not staked again");
+        my $spend = QBitcoin::Transaction->new(
+            in            => [ { txo => $refund } ],
+            out           => [ QBitcoin::TXO->new_txo(value => $out->value - 10, scripthash => "\x22" x 20) ],
+            fee           => 10,
+            tx_type       => TX_TYPE_STANDARD,
+            received_time => time(),
+        );
+        my $signed = eval { $spend->sign_transaction; 1 };
+        ok($signed, "$case: wallet signs its spend");
+        is($signed ? $spend->check_input_script : -1, 0, "$case: the spend passes");
+        cmp_ok($signed ? $spend->in->[0]->{min_rel_time} : 0, '>=', $csv_sec, "$case: by the reclaim branch, after its time lock");
+    }
 }
 
 done_testing;
