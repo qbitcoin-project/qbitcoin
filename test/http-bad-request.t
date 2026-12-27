@@ -12,7 +12,9 @@ use Test::More;
 use Test::MockModule;
 use HTTP::Request;
 use HTTP::Response;
-use Compress::Zlib qw(memGzip);
+use Compress::Zlib qw(memGzip compress);
+use IO::Uncompress::Inflate;
+use IO::Uncompress::RawInflate;
 use Socket qw(AF_UNIX SOCK_STREAM PF_UNSPEC);
 use QBitcoin::Test::ORM;
 use QBitcoin::Const;
@@ -61,8 +63,9 @@ sub request {
 }
 
 sub post {
-    my ($type_id, $path, $body) = @_;
-    return request($type_id, "POST $path HTTP/1.1\r\nContent-Type: application/json\r\nContent-Encoding: gzip\r\n" .
+    my ($type_id, $path, $body, $encoding) = @_;
+    $encoding //= "gzip";
+    return request($type_id, "POST $path HTTP/1.1\r\nContent-Type: application/json\r\nContent-Encoding: $encoding\r\n" .
         "Content-Length: " . length($body) . "\r\n\r\n" . $body);
 }
 
@@ -93,5 +96,46 @@ is($response && $response->code, 400, "rest: request which unpacks to more than 
 is($response && $response->message, "Invalid request body", "rest: ...as an invalid body");
 $response = post(PROTOCOL_REST, "/api/tx", "not gzip");
 is($response && $response->message, "Invalid request body", "rest: so is a broken compressed body");
+
+# The limit is ours and does not depend on which encodings the library limits: only gzip
+# is unpacked, and only once. Without it deflate unpacks into any size, and a body
+# packed twice is a few dozens of bytes for megabytes of data
+my $unpacked = $ping . " " x (READ_BUFFER_SIZE + 1);
+my $unpack_calls = 0;
+my @unpack_mock;
+foreach my $unpack ([ "IO::Uncompress::Inflate", "inflate" ], [ "IO::Uncompress::RawInflate", "rawinflate" ]) {
+    my ($package, $func) = @$unpack;
+    # The real one, taken before it is mocked: original() of Test::MockModule 0.179 needs that
+    my $original = $package->can($func);
+    push @unpack_mock, Test::MockModule->new($package);
+    $unpack_mock[-1]->mock($func, sub { $unpack_calls++; goto &$original });
+}
+foreach my $case (
+    [ "deflate",          compress($unpacked) ],
+    [ "deflate, deflate", compress(compress($unpacked)) ],
+    [ "gzip, gzip",       memGzip(memGzip($unpacked)) ],
+    [ "identity, gzip",   memGzip($ping) ],
+    [ "br",               "x" ],
+) {
+    my ($encoding, $body) = @$case;
+    foreach my $type_id (PROTOCOL_RPC, PROTOCOL_REST) {
+        $response = post($type_id, $type_id == PROTOCOL_RPC ? "/" : "/api/tx", $body, $encoding);
+        is($response && $response->code, 400, "$NAME{$type_id}: body encoded as \"$encoding\" is rejected");
+        is($response && $response->message, "Unsupported Content-Encoding", "$NAME{$type_id}: ...as not supported");
+    }
+}
+is($unpack_calls, 0, "nothing of that was unpacked");
+foreach my $encoding ("identity", "x-gzip", " GZip ") {
+    my $body = $encoding eq "identity" ? $ping : memGzip($ping);
+    $response = post(PROTOCOL_RPC, "/", $body, $encoding);
+    is($response && $response->code, 200, "rpc: body encoded as \"$encoding\" is processed");
+}
+# The limit is exact: the unpacked body may be as large as an uncompressed one, and not a byte more
+$response = post(PROTOCOL_RPC, "/", memGzip($ping . " " x (READ_BUFFER_SIZE - length($ping))));
+is($response && $response->code, 200, "rpc: request which unpacks to exactly the limit is processed");
+$response = post(PROTOCOL_RPC, "/", memGzip($ping . " " x (READ_BUFFER_SIZE - length($ping) + 1)));
+is($response && $response->code, 400, "rpc: one byte more is rejected");
+$response = post(PROTOCOL_RPC, "/", substr(memGzip($ping), 0, -4));
+is($response && $response->code, 400, "rpc: so is a compressed body which is cut");
 
 done_testing();

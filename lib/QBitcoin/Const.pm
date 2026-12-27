@@ -77,6 +77,8 @@ use constant QBITCOIN_CONST => {
     MIN_OUT_CONNECTIONS     => 2,
     MAX_IN_CONNECTIONS      => 8,
     MAX_IN_CONNECTIONS_PER_IP => 4, # several nodes may share one IP (NAT); duplicates are detected by version nonce
+    HTTP_MAX_HEADER_SIZE    => 16*1024, # the request line and the headers of an rpc or rest request
+    HTTP_MAX_HEADER_LINES   => 100,     # the same in lines
     MAX_RPC_CONNECTIONS     => 10,
     # More than the snapshot workers: a request over their number waits for a free worker
     # in the queue, where the clients are served in turn (see QBitcoin::Fork), and one over

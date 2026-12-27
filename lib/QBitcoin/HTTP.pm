@@ -7,6 +7,7 @@ use Time::HiRes;
 use POSIX qw(:errno_h);
 use Scalar::Util qw(weaken);
 use HTTP::Request;
+use Compress::Raw::Zlib qw(WANT_GZIP Z_STREAM_END);
 use QBitcoin::Const;
 use QBitcoin::RPC::Const;
 use QBitcoin::Log;
@@ -30,15 +31,12 @@ use constant ATTR => qw(
     id
     in_worker
     overloaded
+    request_read
 );
 
 mk_accessors(ATTR);
 
 my $JSON = Cpanel::JSON::XS->new;
-
-# Do not unpack a compressed request into more than we accept uncompressed:
-# decoded_content() returns undef for such a request
-$HTTP::Message::MAXIMUM_BODY_SIZE = READ_BUFFER_SIZE;
 
 sub direction() { DIR_IN }
 sub startup()   {}
@@ -55,25 +53,37 @@ sub new {
 
 sub receive {
     my $self = shift;
-    if ($self->in_worker) {
-        # The request is being processed, there is nothing more for the client to say
-        $self->connection->recvbuf = "";
+    my $connection = $self->connection;
+    if ($self->request_read) {
+        # One request by a connection, and it is read (or refused) already: there is
+        # nothing more for the client to say, and what it says gets no response
+        $connection->recvbuf = "";
         return 0;
     }
-    $self->update_time = time();
-    $self->connection->recvbuf =~ /\n\r?\n/s
-        or return 0;
-    # URI->new() dies on some malformed uri, such as "geo:x" for URI before 5.40
-    my $http_request = eval { HTTP::Request->parse($self->connection->recvbuf) };
+    # The time for the request is counted from the accept, a part of it gives no more
+    my $http_request = $self->{http_request};
     if (!$http_request) {
-        Warningf("Can't parse http request from %s: %s", $self->connection->ip, $@ =~ s/\s+\z//r);
-        $self->connection->recvbuf = "";
-        return $self->response_error("Invalid request", ERR_INVALID_REQUEST);
+        # The header is parsed once, when it is here to its end, not with each part
+        # of the request; and only one which is not too large to be parsed
+        if ($connection->recvbuf !~ /\n\r?\n/) {
+            return 0 if length($connection->recvbuf) <= HTTP_MAX_HEADER_SIZE;
+            return $self->refuse("Request header is too large");
+        }
+        my $header = substr($connection->recvbuf, 0, $+[0]);
+        ($http_request, my $error) = $self->parse_header($header);
+        $http_request
+            or return $self->refuse($error);
+        $self->{http_request} = $http_request;
+        $self->{body_offset} = length($header);
     }
-    my $length = $http_request->headers->content_length;
-    return 0 if defined($length) && length($http_request->content) < $length;
-    my $request = $self->connection->recvbuf;
-    $self->connection->recvbuf = "";
+    # Without the length the body is what has come with the header
+    my $length = $http_request->header('Content-Length') // length($connection->recvbuf) - $self->{body_offset};
+    return 0 if length($connection->recvbuf) - $self->{body_offset} < $length;
+    $self->request_read = 1;
+    my $request = substr($connection->recvbuf, 0, $self->{body_offset} + $length);
+    my $body = substr($request, $self->{body_offset});
+    $connection->recvbuf = "";
+    delete @$self{qw(http_request body_offset)};
     $self->{client_addr} = $self->request_client_addr($http_request);
     if ($self->overloaded) {
         # The connection is over the limit and was accepted only for this answer, see
@@ -82,7 +92,7 @@ sub receive {
         return $self->response_overloaded;
     }
     # Broken compressed content, or it exceeds the limit
-    defined($http_request->decoded_content)
+    set_body($http_request, $body)
         or return $self->response_error("Invalid request body", ERR_INVALID_REQUEST);
     if (!QBitcoin::Fork->is_child) {
         # In a worker the request is one the master has let through already
@@ -130,6 +140,85 @@ sub receive {
     return $self->process_here($http_request);
 }
 
+# The request is refused before it is read to its end: the answer is the last thing
+# this connection gets
+sub refuse {
+    my $self = shift;
+    my ($message) = @_;
+    Warningf("%s request from %s refused: %s", $self->type, $self->connection->ip, $message);
+    $self->request_read = 1;
+    $self->connection->recvbuf = "";
+    return $self->response_error($message, ERR_INVALID_REQUEST);
+}
+
+# The request line and the headers, with the empty line after them. Returns the request
+# without its body, or undef and the reason why the request is not accepted.
+# The library parses headers of one name in a time which is quadratic by their number,
+# so the number of the lines is limited, not only the size
+sub parse_header {
+    my $class = shift;
+    my ($header) = @_;
+    length($header) <= HTTP_MAX_HEADER_SIZE && $header =~ tr/\n// <= HTTP_MAX_HEADER_LINES + 1
+        or return (undef, "Request header is too large");
+    # URI->new() dies on some malformed uri, such as "geo:x" for URI before 5.40
+    my $http_request = eval { HTTP::Request->parse($header) }
+        or return (undef, "Invalid request");
+    if (defined(my $length = $http_request->header('Content-Length'))) {
+        $length =~ /^[0-9]+\z/
+            or return (undef, "Invalid Content-Length");
+        $length <= READ_BUFFER_SIZE
+            or return (undef, "Request body is too large");
+    }
+    # Only what set_body() unpacks, and only once: a body packed several times is small
+    # for any size of the data
+    content_encoding($http_request) =~ /^(?:identity|(?:x-)?gzip)?\z/
+        or return (undef, "Unsupported Content-Encoding");
+    return $http_request;
+}
+
+sub content_encoding {
+    my ($http_request) = @_;
+    return lc($http_request->header('Content-Encoding') // "") =~ s/^\s+|\s+\z//gr;
+}
+
+# Give the request its body as the client has sent it, unpacked if it was compressed:
+# the handlers get the data itself and unpack nothing. Returns false if the body
+# cannot be unpacked or unpacks into more than we accept uncompressed. The limit is
+# ours and not the one of decoded_content(): that one is not applied to all the
+# encodings and does not exist in the old versions of the library
+sub set_body {
+    my ($http_request, $body) = @_;
+    if (content_encoding($http_request) =~ /gzip/) {
+        my ($inflate) = Compress::Raw::Zlib::Inflate->new(
+            WindowBits  => WANT_GZIP,
+            LimitOutput => 1,
+            Bufsize     => READ_BUFFER_SIZE,
+        ) or return 0;
+        # The output is limited by the size of its buffer, which may be a bit more than asked
+        my $status = $inflate->inflate($body, my $unpacked);
+        $status == Z_STREAM_END && length($unpacked) <= READ_BUFFER_SIZE
+            or return 0;
+        $body = $unpacked;
+        $http_request->remove_header('Content-Encoding');
+    }
+    $http_request->content($body);
+    $http_request->content_length(length($body)) if defined $http_request->content_length;
+    return 1;
+}
+
+# The request as receive() has taken it from the client, for the processing
+sub parse_request {
+    my $class = shift;
+    my ($request) = @_;
+    $request =~ /\n\r?\n/
+        or return undef;
+    my $body_offset = $+[0];
+    my ($http_request) = $class->parse_header(substr($request, 0, $body_offset));
+    $http_request && set_body($http_request, substr($request, $body_offset))
+        or return undef;
+    return $http_request;
+}
+
 # Process here a request which is not read-only
 sub process_changing {
     my $self = shift;
@@ -161,6 +250,8 @@ sub process_here {
         Critf("Database connection is broken, exiting: %s", $db_error);
         die "$db_error\n";
     }
+    # The time for the client to take the response is counted from now
+    $self->update_time = time();
     return $res;
 }
 
@@ -220,8 +311,10 @@ sub relay_unavailable {
 sub process_relayed_here {
     my $self = shift;
     my ($request, $password_ok) = @_;
-    my $http_request = HTTP::Request->parse($request);
     my $connection = $self->connection;
+    # receive() has accepted it, so it cannot fail
+    my $http_request = $self->parse_request($request)
+        or return $connection->failed();
     # Not read-only: it was given to a worker for the check of the password only
     my $changing = defined(delete $self->{password_request});
     delete $self->{password_changes};
