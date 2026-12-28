@@ -1008,9 +1008,14 @@ sub load_txo {
         my $peer = $self->received_from_peer;
         foreach my $tx_in (keys %{$self->input_pending // {}}) {
             Debugf("Save transaction %s as pending for %s", $self->hash_str, $self->hash_str($tx_in));
-            # request pending inputs
+            # Request pending inputs, but not from a peer we are loading blocks from: a transaction
+            # of its block spends what is confirmed in the branch or created in the blocks being
+            # loaded, and those transactions are requested with their blocks; a transaction of
+            # its mempool has the parent announced by itself. If we have no history below the
+            # branch, the requests would go down it parent by parent, with no end, and the peer
+            # answers the request of a block after them all
             if (!$PENDING_INPUT_TX{$tx_in}) {
-                $peer->request_tx($tx_in) if $peer;
+                $peer->request_tx($tx_in) if $peer && !$peer->syncing;
             }
             $PENDING_INPUT_TX{$tx_in}->{$self->hash} = $self;
         }
