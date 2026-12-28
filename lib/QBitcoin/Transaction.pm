@@ -448,6 +448,28 @@ sub drop {
     return 1;
 }
 
+# The btc blockchain is reorganized: the btc blocks above $btc_height are not in the best branch
+# anymore. An upgrade is confirmed by the btc block COINBASE_CONFIRM_BLOCKS above its own: if that
+# block is gone, the time of the confirmation is counted anew. An upgrade proven by a block which
+# is gone is not proven: its transaction is dropped with the ones which spend its coins. A
+# transaction held by a block is not dropped here; it is not confirmed anymore (btc_confirm_time),
+# so a block with it is not valid, and cleanup_mempool() drops it when the block is gone.
+sub btc_reorg {
+    my $class = shift;
+    my ($btc_height) = @_;
+    foreach my $tx (grep { $_->up } values %TRANSACTION) {
+        my $up = $tx->up;
+        my $up_height = $up->btc_block_height // next;
+        next if $up_height + COINBASE_CONFIRM_BLOCKS <= $btc_height;
+        $up->reset_btc_confirm_time;
+        next if $up_height <= $btc_height;
+        next if defined($tx->block_height);
+        if ($tx->drop()) {
+            Infof("Drop tx %s from mempool: its btc block height %u is not in the best branch", $tx->hash_str, $up_height);
+        }
+    }
+}
+
 # Remove unneeded stake transactions and transactions with confirmed spent inputs
 sub cleanup_mempool {
     my $class = shift;
@@ -463,6 +485,10 @@ sub cleanup_mempool {
             my $drop;
             if ($tx->up->tx_out) {
                 $drop = "already spent in " . $tx->hash_str($tx->up->tx_out);
+            }
+            elsif (!defined($tx->up->btc_confirm_time) && !$tx->up->btc_block_is_best) {
+                # It was held by a block when its btc block left the best branch (btc_reorg)
+                $drop = "its btc block is not in the best branch";
             }
             elsif (my $best = QBitcoin::Block->best_block) {
                 if (($best->upgraded // 0) >= UPGRADE_MAX_VALUE) {

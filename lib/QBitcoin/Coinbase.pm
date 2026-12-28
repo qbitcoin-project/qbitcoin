@@ -427,16 +427,36 @@ sub btc_block_hash {
     return $self->{btc_block_hash};
 }
 
+# The btc block of the upgrade is the one named by its hash. It is in the best btc branch while it
+# has the stated height: after a btc reorg another block may have this height, and that block does
+# not prove the upgrade
+sub btc_block_is_best {
+    my $self = shift;
+    my $hash = $self->btc_block_hash // return 0;
+    my ($btc_block) = Bitcoin::Block->find(hash => $hash);
+    return $btc_block && defined($btc_block->height) && $btc_block->height == $self->btc_block_height ? 1 : 0;
+}
+
+# The time of the btc block which gives the block of the upgrade its last confirmation, undef while
+# the upgrade is not confirmed. It is kept until a btc reorg takes the confirming block out of the
+# best branch (reset_btc_confirm_time)
 sub btc_confirm_time {
     my $self = shift;
     if (!defined $self->{btc_confirm_time}) {
         my ($btc_block) = Bitcoin::Block->find(height => $self->btc_block_height + COINBASE_CONFIRM_BLOCKS);
         return undef unless $btc_block;
+        # a block of another branch at this height confirms nothing
+        return undef unless $self->btc_block_is_best;
         $self->{btc_confirm_time} = $btc_block->time;
         #Debugf("btc_confirm_time for coinbase %s:%u set to %s",
         #    unpack("H*", scalar reverse substr($self->btc_tx_hash, -4)), $self->btc_out_num, $self->{btc_confirm_time});
     }
     return $self->{btc_confirm_time};
+}
+
+sub reset_btc_confirm_time {
+    my $self = shift;
+    delete $self->{btc_confirm_time};
 }
 
 sub min_tx_time {

@@ -12,6 +12,7 @@ use QBitcoin::BlockchainParams;
 use QBitcoin::ProtocolState qw(btc_synced);
 use QBitcoin::ConnectionList;
 use QBitcoin::Coinbase;
+use QBitcoin::Transaction;
 use Bitcoin::Block;
 
 # these values shared between QBitcoin::Protocol and Bitcoin::Protocol, they are related to btc blockchain, not to protocol
@@ -82,6 +83,9 @@ sub process_btc_block {
                         or die "Can't find prev block, check bitcoin blockchain consistensy\n";
                 }
                 $CHAINWORK = $block->chainwork;
+                # The upgrades in memory which were proven or confirmed by the blocks reverted above;
+                # their records are deleted there
+                QBitcoin::Transaction->btc_reorg($start_block->height) if $revert_height;
                 foreach my $new_block (reverse @new_blocks) {
                     $self->announce_btc_block_to_peers($new_block);
                 }
