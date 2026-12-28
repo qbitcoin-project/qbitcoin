@@ -11,6 +11,8 @@ use feature 'state';
 # - the time is above the median of the last 11 headers and not more than 2 hours ahead of the clock
 # - testnet (testnet4, BIP94): the minimal difficulty for a block later than 20 minutes after the previous
 #   one, the difficulty of a period counted from its first block, the time of the first block of a period
+# - a checkpoint: a branch has the block of the checkpoint at its height, and no branch starts below it
+#   once the block is known
 # A header refused by the rules is not requested again.
 
 use FindBin '$Bin';
@@ -248,6 +250,32 @@ subtest "testnet4" => sub {
     refused_ok($last, header($last, bits => $bits, time => $last->time - 601), "time-timewarp", "the first block of a period earlier than 10 minutes before the previous one");
     ok($last->time - 601 > $median, "that time is above the median");
     accepted_ok($last, header($last, bits => $bits, time => $last->time - 600), "bits of the first block of the period");
+};
+
+subtest "checkpoint" => sub {
+    my @chain = (new_chain(time => $now - 86400));
+    push @chain, accept_header($chain[-1]) foreach 1 .. 7;
+    my $checkpoint = header($chain[7]);
+    local $rules = { checkpoint => [ 8, $checkpoint->hash ] };
+    # The headers are received from the genesis block, the block of the checkpoint is not known yet
+    accepted_ok($chain[2], header($chain[2]), "a branch below the checkpoint before its block is known");
+    refused_ok($chain[7], header($chain[7]), "checkpoint", "another block at the height of the checkpoint");
+    is_deeply([ messages() ], [ "reject" ], "the peer is answered with reject");
+    accepted_ok($chain[7], $checkpoint, "the block of the checkpoint");
+    is(best_height(), 8, "the best block");
+    refused_ok($chain[4], header($chain[4]), "checkpoint", "a branch below the checkpoint");
+    refused_ok($chain[7], header($chain[7]), "checkpoint", "another block at the height of the checkpoint again");
+    my $next = accepted_ok($checkpoint, header($checkpoint), "a block after the checkpoint");
+    accepted_ok($checkpoint, header($checkpoint), "a branch above the checkpoint");
+    # A branch stored before the rule passes the height of the checkpoint by another block
+    my $stored = $chain[6];
+    foreach my $height (7 .. 9) {
+        $stored = header($stored);
+        $stored->chainwork = 1;
+        $stored->create();
+    }
+    refused_ok($stored, header($stored), "checkpoint", "a block of a branch without the checkpoint");
+    is(best_height(), 9, "the best block is the same");
 };
 
 subtest "messages with a refused header" => sub {

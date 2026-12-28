@@ -45,14 +45,17 @@ use constant {
 #   testnet4   - a block later than 20 minutes after the previous one has the minimal difficulty,
 #                the difficulty of a period is counted from the bits of its first block, and the first
 #                block of a period is not earlier than 10 minutes before the previous block (BIP94)
-#   checkpoint - height and hash of a block of the blockchain: a branch has this block at this height
+#   checkpoint - height and hash of a block of the blockchain: a branch has this block at this height,
+#                and no branch starts below it once the block is known
 use constant CHAIN_RULES => {
     # bitcoin
     scalar(reverse pack("H*", "000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f")) => {
+        checkpoint => [ 966143, scalar reverse pack("H*", "00000000000000000000748969ec33043c0e52a763c6dd5193861f559f2c72e3") ],
     },
     # bitcoin testnet4
     scalar(reverse pack("H*", "00000000da84f2bafbbc53dee25a72ae507ff4914b867c565be350b0da8bf043")) => {
-        testnet4 => 1,
+        testnet4   => 1,
+        checkpoint => [ 151604, scalar reverse pack("H*", "0000000021df65b91665a342e26ceb05e54826ad7d8fcd40316230058fa3b865") ],
     },
 };
 
@@ -196,6 +199,7 @@ sub retarget_bits {
 #   times                    - time of the last blocks of its branch, at most MEDIAN_TIME_SPAN, the block is the last
 #   period_time, period_bits - of the first block of its period
 #   base_bits                - bits of its period which are not the minimal difficulty exception of the testnet
+#   checkpoint               - the block of the checkpoint is in its branch (for a block not below the checkpoint)
 sub rules_context {
     my $self = shift;
     # Blocks of a side branch have no height: go down to the best branch
@@ -230,6 +234,12 @@ sub rules_context {
         ) if !$base_block && $fork->height > $period_height;
         $base_bits = $base_block->bits if $base_block;
     }
+    my $checkpoint = __PACKAGE__->rules->{checkpoint};
+    my $has_checkpoint;
+    if ($checkpoint && $height >= $checkpoint->[0]) {
+        my ($block) = $checkpoint->[0] > $fork->height ? $side[$height - $checkpoint->[0]] : $best_blocks->($checkpoint->[0], $checkpoint->[0]);
+        $has_checkpoint = $block && $block->hash eq $checkpoint->[1] ? 1 : 0;
+    }
     return {
         hash        => $self->hash,
         height      => $height,
@@ -239,14 +249,25 @@ sub rules_context {
         period_time => $period_block->time,
         period_bits => $period_block->bits,
         base_bits   => $base_bits,
+        checkpoint  => $has_checkpoint,
     };
 }
 
-# The same for a new block by the context of its previous one
+# The block of the checkpoint is stored: its branch is known up to it, and there is nothing to accept below
+my $checkpoint_known;
+sub checkpoint_known {
+    my ($checkpoint) = @_;
+    return $checkpoint_known //= __PACKAGE__->find(hash => $checkpoint->[1]) ? 1 : 0;
+}
+
+# The same for a new block by the context of its previous one; the block is accepted and is being stored
 sub next_context {
     my $self = shift;
     my ($prev) = @_;
     my $height = $prev->{height} + 1;
+    my $checkpoint = __PACKAGE__->rules->{checkpoint};
+    my $is_checkpoint = $checkpoint && $height == $checkpoint->[0] && $self->hash eq $checkpoint->[1];
+    $checkpoint_known = 1 if $is_checkpoint;
     my @times = (@{$prev->{times}}, $self->time);
     shift @times if @times > MEDIAN_TIME_SPAN;
     my $first = $height % RETARGET_INTERVAL == 0;
@@ -259,6 +280,7 @@ sub next_context {
         period_time => $first ? $self->time : $prev->{period_time},
         period_bits => $first ? $self->bits : $prev->{period_bits},
         base_bits   => $first || $self->bits != POW_LIMIT_BITS ? $self->bits : $prev->{base_bits},
+        checkpoint  => $is_checkpoint ? 1 : $prev->{checkpoint},
     };
 }
 
@@ -284,6 +306,13 @@ sub check_rules {
     if (__PACKAGE__->rules->{testnet4} && ($prev->{height} + 1) % RETARGET_INTERVAL == 0) {
         $self->time >= $prev->{time} - MAX_TIMEWARP
             or return "time-timewarp";
+    }
+    my $checkpoint = __PACKAGE__->rules->{checkpoint};
+    if ($checkpoint) {
+        my $height = $prev->{height} + 1;
+        ($height < $checkpoint->[0] ? !checkpoint_known($checkpoint) :
+            $height == $checkpoint->[0] ? $self->hash eq $checkpoint->[1] : $prev->{checkpoint})
+            or return "checkpoint";
     }
     # This one is by the local clock, the header fits later
     $self->time <= time() + MAX_FUTURE_TIME
