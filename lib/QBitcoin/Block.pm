@@ -181,7 +181,13 @@ sub pending_tx {
         return 1;
     }
     else {
-        return $self->{pending_tx} && %{$self->{pending_tx}} ? keys %{$self->{pending_tx}} : ();
+        my $pending = $self->{pending_tx};
+        $pending && %$pending
+            or return ();
+        # The list is in the order of the block, where a transaction goes after those which
+        # create its inputs: the transactions are requested and come in this order, so none
+        # of them waits for its input from the same block. The number of them in scalar context
+        return wantarray ? grep { $pending->{$_} } @{$self->tx_hashes} : scalar(keys %$pending);
     }
 }
 
