@@ -22,7 +22,14 @@ use QBitcoin::Slashing;
 use QBitcoin::MinFee qw(min_fee);
 use Role::Tiny;
 
-sub validate {
+# The checks which need nothing but the block as a peer sends it: the header and the list of the
+# transaction hashes. A received block passes them before anything is stored or looked up for it
+# (see QBitcoin::Protocol::cmd_block), so a list which is not for this header costs us nothing.
+# The list of a block with this header has the merkle root of the header and no hash twice.
+# Another list with the same root and without a repeat can only be made of inner nodes of the
+# merkle tree of the block, so it is shorter than the list of the block (see cmd_block).
+# A hash repeated at the end of the list gives the same root as the list without the repeat.
+sub validate_header {
     my $block = shift;
 
     my $now = Time::HiRes::time();
@@ -36,6 +43,20 @@ sub validate {
     my $merkle_root = $block->calculate_merkle_root;
     $block->merkle_root eq $merkle_root
         or return "Incorrect merkle root " . unpack("H*", $block->merkle_root) . " expected " . unpack("H*", $merkle_root);
+    my %tx_in_block;
+    foreach my $tx_hash (@{$block->tx_hashes}) {
+        $tx_in_block{$tx_hash}++
+            and return "Transaction " . QBitcoin::Transaction->hash_str($tx_hash) . " included in the block twice";
+    }
+    return "";
+}
+
+sub validate {
+    my $block = shift;
+
+    if (my $err = $block->validate_header) {
+        return $err;
+    }
     if (my $cp_hash = checkpoint_hash($block->height)) {
         $block->hash eq $cp_hash
             or return "Block hash at checkpoint height " . $block->height . " does not match checkpoint";
@@ -73,7 +94,6 @@ sub validate {
     }
     my $fee = 0;
     my $stake_reward = 0;
-    my %tx_in_block;
     my $low_fee_tx = 0;
     my $min_fee = min_fee($block->prev_block, $block_size);
     my $upgraded = $block->prev_block ? $block->prev_block->upgraded // 0 : 0;
@@ -83,9 +103,6 @@ sub validate {
     my $can_consume = 1; # Can validator consume transaction fee? No if stake transaction has no inputs
     for (my $num = 0; $num < @{$block->transactions}; $num++) {
         my $transaction = $block->transactions->[$num];
-        if ($tx_in_block{$transaction->hash}++) {
-            return "Transaction " . $transaction->hash_str . " included in the block twice";
-        }
         if ($transaction->is_stake && $num > 0) { # Check this before valid_for_block() which calls check_input_script()
             return "Stake transaction " . $transaction->hash_str . " must be the first transaction in the block";
         }

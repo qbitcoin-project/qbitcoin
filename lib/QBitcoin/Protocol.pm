@@ -423,6 +423,18 @@ sub cmd_ihavetx {
     return 0;
 }
 
+# A block is checked by its header and its list of transaction hashes as soon as it is parsed,
+# before anything is stored, looked up or requested for it (see QBitcoin::Block::validate_header)
+sub check_block_header {
+    my $self = shift;
+    my ($block) = @_;
+    my $err = $block->validate_header
+        or return 0;
+    Warningf("Incorrect block %s from %s: %s", $block->hash_str, $self->peer->id, $err);
+    $self->abort("invalid_block");
+    return -1;
+}
+
 sub cmd_block {
     my $self = shift;
     my ($block_data) = @_;
@@ -433,6 +445,8 @@ sub cmd_block {
         $self->abort("bad_block_data");
         return -1;
     }
+    $self->check_block_header($block) == 0
+        or return -1;
     $self->connection->obj_recv++;
     if ($self->wait_btc_sync) {
         Debugf("Ignore block %s from peer %s: BTC blockchain is not synced", $block->hash_str, $self->peer->id);
@@ -553,6 +567,8 @@ sub cmd_blocks {
             $self->abort("bad_block_data");
             return -1;
         }
+        $self->check_block_header($block) == 0
+            or return -1;
         $self->connection->obj_recv++;
         Infof("Receive %u blocks started from %s time %u", $num_blocks, $block->hash_str, $block->time) if $num == 1;
         if (my $loaded_block = QBitcoin::Block->block_pool($block->hash)) {

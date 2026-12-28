@@ -133,7 +133,7 @@ is($protocol->cmd_ihavetx("\xbb" x 32), 0, "cmd_ihavetx ok after BTC is synced")
 ok(index($connection->sendbuf, "sendtx") != -1, "tx requested after BTC is synced");
 
 # An incoming QBT block is ignored until the BTC blockchain is synced
-my $block_data = pack("VQ<", time() - 3600, 100) . "\xee" x 32 . ZERO_HASH . "\x00" x 16 . pack("v", 0);
+my $block_data = pack("VQ<", timeslot(time() - 3600), 100) . "\xee" x 32 . ZERO_HASH . "\x00" x 16 . pack("v", 0);
 my $block_hash = QBitcoin::Block->deserialize(Bitcoin::Serialized->new($block_data))->hash;
 blockchain_synced(0);
 btc_synced(0);
