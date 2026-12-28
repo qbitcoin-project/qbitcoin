@@ -17,6 +17,7 @@ use constant QBITCOIN_CONST => {
     MAX_COMMAND_LENGTH      => 256,
     READ_BUFFER_SIZE        => 16*1024*1024, # Must be more than MAX_BLOCK_SIZE
     WRITE_BUFFER_SIZE       => 16*1024*1024, # Must be more than MAX_BLOCK_SIZE
+    RECEIVE_TIME_SLICE      => 0.05, # sec, default time for the commands of one connection in a pass of the main loop
     SERVICE_NAME            => "qbitcoin",
     SELECT_TIMEOUT          => 10, # sec
     RPC_TIMEOUT             => 4,  # sec

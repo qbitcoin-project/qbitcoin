@@ -341,7 +341,16 @@ sub main_loop {
 
         my @connections = QBitcoin::ConnectionList->list;
         foreach my $connection (@connections) {
-            vec($rin, $connection->socket_fileno, 1) = 1 if length($connection->recvbuf) < READ_BUFFER_SIZE && $connection->state != STATE_CONNECTING;
+            if ($connection->input_left) {
+                # The commands which did not fit into the time slice of the connection in the last pass
+                # (see QBitcoin::Protocol::Common::receive) are processed in this one, whatever happens
+                # on the sockets. Nothing more is read from the connection till then: the peer
+                # waits with its next requests, and its closing of the connection is seen after them
+                $timeout = 0;
+            }
+            elsif (length($connection->recvbuf) < READ_BUFFER_SIZE && $connection->state != STATE_CONNECTING) {
+                vec($rin, $connection->socket_fileno, 1) = 1;
+            }
             vec($win, $connection->socket_fileno, 1) = 1 if length($connection->sendbuf) || $connection->state == STATE_CONNECTING;
         }
 
@@ -583,8 +592,9 @@ sub main_loop {
                 }
             }
             # recvbuf may be not empty after skip some commands due to full sendbuf
-            # in this case we will process recvbuf after sending some data from sendbuf without receiving anything new
-            if ($was_traffic && $connection->recvbuf) {
+            # in this case we will process recvbuf after sending some data from sendbuf without receiving anything new;
+            # or the time slice of the connection was over in the last pass (input_left)
+            if (($was_traffic || $connection->input_left) && $connection->recvbuf) {
                 my $ret = $connection->protocol->receive();
                 if ($ret != 0) {
                     $connection->failed();

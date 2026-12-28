@@ -46,8 +46,17 @@ sub type { PROTOCOL2NAME->{shift->type_id} }
 
 sub magic { $config->{testnet} ? $_[0]->MAGIC_TESTNET : $_[0]->MAGIC }
 
+# Process the commands received from the peer. A connection has a time slice for them in a
+# pass of the main loop (the receive_time_slice option of the config, RECEIVE_TIME_SLICE by default):
+# a command which is started is processed to its end, the next ones wait in the buffer for the
+# next passes (input_left, see QBitcoin::Network::main_loop); with 0 it is a command per pass. If the
+# whole buffer were processed at once, a peer which sends requests faster than we serve them
+# would take every pass for itself with megabytes of small requests: the other peers, the blocks
+# they bring and the generation of our own blocks would get their turn once per such a pass.
 sub receive {
     my $self = shift;
+    $self->connection->input_left = 0;
+    my $deadline;
     while (length($self->connection->sendbuf) < WRITE_BUFFER_SIZE) {
         length($self->connection->recvbuf) >= 24 # sizeof(struct message_header)
             or return 0;
@@ -66,6 +75,14 @@ sub receive {
         }
         length($self->connection->recvbuf) >= $length + 24
             or return 0;
+        # The first command is processed in any case, so each pass moves the connection on
+        if (!defined($deadline)) {
+            $deadline = time() + ($config->{receive_time_slice} // RECEIVE_TIME_SLICE);
+        }
+        elsif (time() >= $deadline) {
+            $self->connection->input_left = 1;
+            return 0;
+        }
         my $message = substr($self->connection->recvbuf, 0, 24+$length, "");
         $self->connection->bytes_recv += $length + 24;
         my $data = substr($message, 24);
@@ -100,6 +117,9 @@ sub receive {
             return -1;
         }
     }
+    # The rest waits until the peer takes our answers: the main loop comes back here when
+    # something of sendbuf is sent
+    return 0;
 }
 
 sub send_message {
