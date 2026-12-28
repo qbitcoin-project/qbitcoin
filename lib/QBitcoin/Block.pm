@@ -247,6 +247,15 @@ sub reward {
     }
 }
 
+# The reward of a block by the fee of its transactions, the stake aside: one rule for the
+# generator and for the validator. No fee, no reward, unless the slot is a forced one.
+sub block_reward {
+    my $class = shift;
+    my ($prev_block, $fee, $time) = @_;
+    return 0 if !$fee && (timeslot($time) - GENESIS_TIME) / BLOCK_INTERVAL % FORCE_BLOCKS;
+    return $class->reward($prev_block, $fee, $time);
+}
+
 sub static_reward {
     my $class = shift;
     my ($prev_block, $time) = @_;

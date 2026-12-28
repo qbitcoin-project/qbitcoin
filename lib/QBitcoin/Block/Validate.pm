@@ -74,7 +74,6 @@ sub validate {
     my $fee = 0;
     my $stake_reward = 0;
     my %tx_in_block;
-    my $empty_tx = 0;
     my $low_fee_tx = 0;
     my $min_fee = min_fee($block->prev_block, $block_size);
     my $upgraded = $block->prev_block ? $block->prev_block->upgraded // 0 : 0;
@@ -126,7 +125,6 @@ sub validate {
                 if (++$low_fee_tx > MAX_EMPTY_TX_IN_BLOCK) {
                     return "Too many low-fee transactions";
                 }
-                ++$empty_tx if $transaction->fee == 0;
             }
             else {
                 $min_block_fee = $tx_fee_per_kb if !defined($min_block_fee) || $tx_fee_per_kb < $min_block_fee;
@@ -166,11 +164,7 @@ sub validate {
     }
     # After UPGRADE_FINISHED we can have no btc blocks and do not know when the upgrade was stopped,
     # so trust the stake reward in this case (until checkpoint)
-    my $block_reward = skip_scripts() ? $stake_reward : (ref $block)->reward($block->prev_block, $fee, $block->time);
-    # There are no block rewards for empty blocks
-    if ($empty_tx >= @{$block->transactions} - 1 && (timeslot($block->time) - GENESIS_TIME) / BLOCK_INTERVAL % FORCE_BLOCKS) {
-        $block_reward = 0;
-    }
+    my $block_reward = skip_scripts() ? $stake_reward : (ref $block)->block_reward($block->prev_block, $fee, $block->time);
     $stake_reward == $block_reward
         or return "Incorrect stake reward for block " . $block->height . ": $stake_reward, expected $block_reward";
     $block->upgraded = $upgraded;

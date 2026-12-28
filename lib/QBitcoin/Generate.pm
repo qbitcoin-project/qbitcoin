@@ -663,10 +663,7 @@ sub _generate {
     }
 
     my $fee = sum0 map { $_->fee } @transactions;
-    my $reward_block = QBitcoin::Block->reward($prev_block, $fee, $timeslot);
-    # Block reward if the block will be empty
-    my $reward_empty = ($timeslot - GENESIS_TIME) % (BLOCK_INTERVAL * FORCE_BLOCKS) ? 0 : $reward_block;
-    my $reward = $fee ? $reward_block : $reward_empty;
+    my $reward = QBitcoin::Block->block_reward($prev_block, $fee, $timeslot);
 
     if ($reward) {
         $stake_tx or return;
