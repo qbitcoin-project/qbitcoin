@@ -4,7 +4,6 @@ use strict;
 use feature 'state';
 
 use Role::Tiny;
-use List::Util qw(max);
 use QBitcoin::Const;
 use QBitcoin::Log;
 use QBitcoin::Config;
@@ -23,12 +22,16 @@ sub have_block0 :lvalue {
     return $have_block0;
 }
 
+# Returns the block if it is accepted, undef if its previous block is unknown,
+# 0 if it is refused: such a block must not be requested again
 sub process_btc_block {
     my $self = shift;
     my ($block) = @_;
 
     state $LAST_BLOCK;
     state $CHAINWORK;
+    state $RULES; # Bitcoin::Block::rules_context of the last block the rules were asked for
+    my $rules;
     # https://bitcoin.stackexchange.com/questions/26869/what-is-chainwork
     my $chainwork = $block->difficulty * 4295032833; # it's 0x0100010001, avoid perl warning about too large hex number
     if ($block->prev_hash eq ZERO_HASH) {
@@ -44,13 +47,17 @@ sub process_btc_block {
         $prev_block = $LAST_BLOCK if $LAST_BLOCK && $LAST_BLOCK->hash eq $block->prev_hash;
         $prev_block //= Bitcoin::Block->find(hash => $block->prev_hash);
         if ($prev_block) {
-            if (!$config->{testnet}) {
-                # check difficulty, it should not be less than max(last N blocks)/4 for mainnet
-                # it's only for prevent spam by many blocks with small difficulty
-                my $prev_difficulty = max map { $_->difficulty } $prev_block, Bitcoin::Block->find(hash => $prev_block->prev_hash);
-                if ($block->difficulty < $prev_difficulty / 4.001) {
-                    Warningf("Too low difficulty for block %s, ignore it", $block->hash_hex);
-                    return undef;
+            if (Bitcoin::Block->rules) {
+                # The proofs of btc transactions rest on the work of the headers above them,
+                # so a header is taken only by the rules of bitcoin for its difficulty and time
+                $RULES = $prev_block->rules_context if !$RULES || $RULES->{hash} ne $prev_block->hash;
+                $rules = $RULES;
+                my $reason = $block->check_rules($rules);
+                if ($reason) {
+                    Warningf("Btc block %s after %s does not fit the rules: %s", $block->hash_hex, $block->prev_hash_hex, $reason);
+                    # A header from the future is a matter of the clocks, it fits later
+                    $self->abort("bad_block_header") if $reason ne "time-too-new";
+                    return 0;
                 }
             }
             $block->chainwork = $prev_block->chainwork + $chainwork;
@@ -102,6 +109,7 @@ sub process_btc_block {
         $self->announce_btc_block_to_peers($block);
         $block->update_btc_stopped;
     }
+    $RULES = $block->next_context($rules) if $rules;
     return $block;
 }
 

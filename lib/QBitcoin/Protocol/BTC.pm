@@ -97,7 +97,8 @@ sub cmd_btcblockhdr {
     Debugf("Received btc block header: %s, prev_hash %s", $block->hash_hex, $block->prev_hash_hex);
     return 0 if Bitcoin::Block->find(hash => $block->hash);
     my $db_transaction = QBitcoin::ORM::Transaction->new;
-    if ($self->process_btc_block($block)) {
+    my $accepted = $self->process_btc_block($block);
+    if ($accepted) {
         $block->scanned = $block->time >= GENESIS_TIME ? 0 : 1;
         $block->create();
         $self->have_block0(1);
@@ -105,7 +106,8 @@ sub cmd_btcblockhdr {
     }
     else {
         $db_transaction->rollback;
-        $self->request_btc_blocks();
+        # A header refused by the rules is not requested again: the answer would be the same header
+        $self->request_btc_blocks() if !defined($accepted);
     }
 
     return 0;
@@ -191,6 +193,7 @@ sub cmd_btcheaders {
     my $known_block;
     my $new_block;
     my $orphan_block;
+    my $refused;
     my $bad_header;
     # One database transaction for the message: a commit for each header is the main cost of a long list
     my $db_transaction = QBitcoin::ORM::Transaction->new;
@@ -211,16 +214,19 @@ sub cmd_btcheaders {
         if ($existing) {
             $known_block = $existing;
         }
-        elsif ($self->process_btc_block($block)) {
-            $new_block = $block;
-            $block->scanned = $block->time >= GENESIS_TIME ? 0 : 1;
-            $block->create();
-            $self->have_block0(1);
-        }
         else {
-            # The headers of a message are a chain, so the next ones have no accepted ancestor too
-            $orphan_block = $block;
-            last;
+            my $accepted = $self->process_btc_block($block);
+            if ($accepted) {
+                $new_block = $block;
+                $block->scanned = $block->time >= GENESIS_TIME ? 0 : 1;
+                $block->create();
+                $self->have_block0(1);
+            }
+            else {
+                # The headers of a message are a chain, so the next ones have no accepted ancestor too
+                defined($accepted) ? $refused = 1 : ($orphan_block = $block);
+                last;
+            }
         }
         # my $tx_num = $data->get_varint(); # always 0
     }
@@ -229,6 +235,8 @@ sub cmd_btcheaders {
         $self->abort("bad_block_header");
         return -1;
     }
+    # A header refused by the rules is not requested again: the answer would be the same header
+    return 0 if $refused;
     if ($orphan_block) {
         if ($self->have_block0) {
             $self->request_btc_blocks();
