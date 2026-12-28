@@ -584,6 +584,28 @@ sub store {
     }
 }
 
+# The types of the known transactions among the given ones, by hash. As type_by_hash, but those
+# which are not in the memory are looked up by one database query for many hashes
+sub types_by_hash {
+    my $class = shift;
+    my @hashes = @_;
+
+    my %type;
+    my @stored;
+    foreach my $hash (@hashes) {
+        if (my $tx = $class->get($hash)) {
+            $type{$hash} = $tx->tx_type;
+        }
+        else {
+            push @stored, $hash;
+        }
+    }
+    while (my @chunk = splice(@stored, 0, SQL_IN_LIMIT)) {
+        $type{$_->{hash}} = $_->{tx_type} foreach $class->fetch(hash => \@chunk);
+    }
+    return \%type;
+}
+
 sub hash_str {
     my $arg = pop;
     my $hash = ref($arg) ? $arg->hash : $arg;
