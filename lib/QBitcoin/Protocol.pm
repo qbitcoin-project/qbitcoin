@@ -435,6 +435,29 @@ sub check_block_header {
     return -1;
 }
 
+# A block with this hash is pending already, and it is known only by the words of its sender.
+# Both lists of transaction hashes have the merkle root of the header and no hash twice (see
+# check_block_header). The list of the block is one of them; any other is made of inner nodes
+# of its merkle tree, so it is shorter, and the transactions it names do not exist. Then the
+# longer list takes the place of the shorter one: the pending block is forgotten, the blocks
+# which wait for it are left (they are linked by its hash), and the received block is
+# processed as a new one. Otherwise a copy of an honest header with such a list, sent first,
+# would keep the honest block and all its descendants from being received.
+# Returns true if the received block takes the place.
+sub replace_pending {
+    my $self = shift;
+    my ($block) = @_;
+    my $pending = QBitcoin::Block->pending_block($block->hash)
+        or return 1;
+    @{$block->tx_hashes} > @{$pending->tx_hashes}
+        or return 0;
+    Infof("Block %s from peer %s has %u transactions, replace the pending one with %u from peer %s",
+        $block->hash_str, $self->peer->id, scalar(@{$block->tx_hashes}), scalar(@{$pending->tx_hashes}),
+        $pending->received_from ? $pending->received_from->peer->id : "unknown");
+    $pending->forget_pending();
+    return 1;
+}
+
 sub cmd_block {
     my $self = shift;
     my ($block_data) = @_;
@@ -466,7 +489,7 @@ sub cmd_block {
         }
         return 0;
     }
-    if ($block->is_pending) {
+    if ($block->is_pending && !$self->replace_pending($block)) {
         Debugf("Received block %s already pending, continue from the pending chain bottom", $block->hash_str);
         $self->continue_pending_branch($block->hash);
         return 0;
@@ -575,7 +598,7 @@ sub cmd_blocks {
             Debugf("Received block %s height %u already in block_pool, skip", $block->hash_str, $loaded_block->height);
             next;
         }
-        if ($block->is_pending) {
+        if ($block->is_pending && !$self->replace_pending($block)) {
             Debugf("Received block %s already pending, skip", $block->hash_str);
             last;
         }
@@ -792,27 +815,35 @@ sub continue_pending_branch {
         $bottom = $prev_pending;
     }
     my $owner = $bottom->received_from;
-    if ($owner && $owner != $self && $owner->connection && $owner->syncing) {
-        # The branch is being downloaded via another peer, do not duplicate its requests
+    # The branch is being downloaded via another peer
+    my $driven = $owner && $owner != $self && $owner->connection && $owner->syncing;
+    if ($bottom->prev_hash && $bottom->pending_tx
+        && (QBitcoin::Block->block_pool($bottom->prev_hash) || QBitcoin::Block->find(hash => $bottom->prev_hash))) {
+        # The ancestor is already known, the bottom block waits only for its transactions.
+        # They are requested from each peer which has sent the block or a block above it, once
+        # (the block received once more is not a reason to repeat the request), whatever the
+        # peer the block came from does: that peer alone must not decide whether we get the block
+        my $asked = $bottom->{pending_tx_requested} // $owner;
+        $bottom->request_pending_tx($self) if !$asked || $asked != $self;
+        # While the branch has its driver this peer is one more source of the transactions and no
+        # more: it does not stay in the syncing state, which would never end if the block
+        # is received by the delivery of the driver
+        $self->syncing(0) if $driven;
+        return;
+    }
+    if ($driven) {
+        # The walk down the branch has a single driver, do not duplicate its requests
         $self->syncing(0);
         return;
     }
     $bottom->prev_hash
         or return;
-    # What the bottom block waits for was requested from the peer when the block was received from it,
-    # and the block received once more is not a reason to repeat the request: each response would
+    # The ancestor was requested from the peer when the bottom block was received from it, and the
+    # block received once more is not a reason to repeat the request: each response would
     # bring one more request, so a second walk down the same branch would never end.
     # The peer is still asked for the ancestor, so it remains in the syncing state
-    if ($bottom->pending_tx
-        && (QBitcoin::Block->block_pool($bottom->prev_hash) || QBitcoin::Block->find(hash => $bottom->prev_hash))) {
-        # The ancestor is already known, the bottom block waits only for its transactions
-        my $asked = $bottom->{pending_tx_requested} // $owner;
-        $bottom->request_pending_tx($self) if !$asked || $asked != $self;
-    }
-    else {
-        $self->send_message("sendblock", $bottom->prev_hash) if !$owner || $owner != $self;
-        $self->syncing(1);
-    }
+    $self->send_message("sendblock", $bottom->prev_hash) if !$owner || $owner != $self;
+    $self->syncing(1);
 }
 
 # $hash is the block announced by the peer; $received is the block just received from the peer,
@@ -851,7 +882,14 @@ sub request_new_block {
             }
         }
         my $best_block_hash = $hash // $self->best_block_hash;
-        if (($self->has_weight // -1) > $best_weight && !QBitcoin::Block->block_pool($best_block_hash) && !QBitcoin::Block->is_pending($best_block_hash)) {
+        # A pending block is known only by the words of its sender. A peer which announces a block
+        # we have as pending from another peer is asked for the block as well: its answer shows the
+        # list of the block (see replace_pending) and makes the peer a source of its transactions
+        # (see continue_pending_branch), so the first sender can not keep the block from us
+        my $pending = QBitcoin::Block->pending_block($best_block_hash);
+        my $pending_shown = $pending && !($hash && blockchain_synced()
+            && $pending->received_from && $pending->received_from->peer->id ne $self->peer->id);
+        if (($self->has_weight // -1) > $best_weight && !QBitcoin::Block->block_pool($best_block_hash) && !$pending_shown) {
             if (blockchain_synced()) {
                 Debugf("Remote %s has block weight %Lu more than our %Lu, request block", $self->peer->id, $self->has_weight, $best_weight);
                 $self->send_message("sendblock", $hash // ZERO_HASH);

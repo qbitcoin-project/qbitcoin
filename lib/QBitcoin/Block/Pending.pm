@@ -62,6 +62,13 @@ sub drop_pending {
     foreach my $next_block ($self->pending_descendants()) {
         $next_block->drop_pending();
     }
+    $self->forget_pending();
+}
+
+# Remove the block from the pending pool; the blocks which wait for it are left there
+sub forget_pending {
+    my $self = shift;
+
     if ($PENDING_BLOCK{$self->hash}) {
         Debugf("Drop pending block %s", $self->hash_str);
         if ($self->pending_tx) {
