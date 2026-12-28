@@ -432,9 +432,7 @@ sub process_tx {
 
     my $rc = $tx->receive();
     return $rc if !defined($rc) || $rc != 0; # propagate undef (mempool full) or error
-    if (defined(my $block = QBitcoin::Block->recv_pending_tx($tx))) {
-        return -1 if !ref($block);
-    }
+    QBitcoin::Block->recv_pending_tx($tx);
     if ($tx->fee >= 0) {
         # announce to other peers
         $tx->announce();

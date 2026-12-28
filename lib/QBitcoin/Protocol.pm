@@ -730,7 +730,7 @@ sub cmd_tx {
         if (my $known = QBitcoin::Transaction->get_by_hash($tx->hash)) {
             # It is already known as the stake transaction of another block and is delivered for this one
             $known->add_to_cache() unless $known->is_cached;
-            if (defined(my $block = QBitcoin::Block->recv_pending_tx($known))) {
+            if (defined(my $block = QBitcoin::Block->recv_pending_tx($known, $self))) {
                 return -1 if !ref($block);
                 # The block is received, request the next ones as in process_tx()
                 $self->syncing(0);
@@ -773,8 +773,11 @@ sub process_tx {
         $self->abort("bad_tx_data");
         return -1;
     }
-    if (defined(my $block = QBitcoin::Block->recv_pending_tx($tx))) {
-        return -1 if !ref($block);
+    # An incorrect block of this peer is its error, but the transaction itself is correct
+    # and is processed to the end
+    my $block = QBitcoin::Block->recv_pending_tx($tx, $self);
+    my $bad_block = defined($block) && !ref($block);
+    if ($block && !$bad_block) {
         # We've got new block on receive this tx, so we should request new blocks as after usual block receiving
         # It may be the way for set blockchain_synced(1) if it was the best block
         # The peer remains in the syncing state while the next pending block waits for its transactions,
@@ -800,7 +803,7 @@ sub process_tx {
             }
         }
     }
-    return 0;
+    return $bad_block ? -1 : 0;
 }
 
 sub continue_pending_branch {

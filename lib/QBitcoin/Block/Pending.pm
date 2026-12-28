@@ -228,12 +228,14 @@ sub stake_delivered {
     return $delivered;
 }
 
+# $peer is the peer which delivered the transaction, if any.
 # Returns the last block received with this transaction (the top of the chain of pending blocks
-# processed after it), undef if no block is received, -1 if the block is incorrect
+# processed after it), undef if no block is received, -1 if a block of this peer is incorrect
 sub recv_pending_tx {
     my $class = shift;
-    my ($tx) = @_;
+    my ($tx, $peer) = @_;
     my $received;
+    my $failed;
     if (my $blocks = $PENDING_TX_BLOCK{$tx->hash}) {
         # A stake transaction is taken only by the blocks it was delivered for,
         # the others go on waiting for their own delivery
@@ -253,19 +255,24 @@ sub recv_pending_tx {
             if (!$block->pending_tx && (!$block->prev_hash || !$PENDING_BLOCK_BLOCK{$block->prev_hash})) {
                 $block->del_pending($block->hash);
                 $block->compact_tx();
+                my $sender = $block->received_from;
                 if ($block->receive() == 0) {
                     # The branch is driven by the peer which delivered the transaction, if any
-                    $block = $block->process_pending($tx->received_from_peer);
+                    $block = $block->process_pending($peer);
                     $received = $block if !$received || $received->height < $block->height;
                 }
                 else {
+                    # The block is incorrect, and its sender is punished for it (see receive).
+                    # It is an error of the peer which delivered the transaction only if the block
+                    # is its own: a peer has nothing to do with the block of another peer which
+                    # names the same transaction. The other blocks which wait for it go on
                     $block->drop_pending();
-                    return -1;
+                    $failed = 1 if $peer && $sender && $sender == $peer;
                 }
             }
         }
     }
-    return $received;
+    return $failed ? -1 : $received;
 }
 
 sub load_transactions {
