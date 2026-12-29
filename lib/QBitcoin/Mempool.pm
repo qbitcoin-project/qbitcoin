@@ -267,6 +267,7 @@ sub choose_for_block {
     my %failed;   # candidate hash -> 1: package did not fit; cleared if the package shrinks
     my $failures = 0;
     my @included_rates;    # sorted int(fee*1024/size) of selected standard txs with fee > 0
+    my @included_large_rates; # the same of those larger than MAX_EMPTY_TX_SIZE
     my $included_zero_fee = 0;
 
     while (@heap) {
@@ -292,16 +293,21 @@ sub choose_for_block {
             last if ++$failures >= MAX_PACKAGE_FAILURES;
             next;
         }
-        # The block may contain at most MAX_EMPTY_TX_IN_BLOCK transactions below min_fee
-        # (consensus, see Block::Validate); min_fee depends on the final block size, so
-        # previously included transactions may fall below it as the block grows
+        # The block may contain at most MAX_EMPTY_TX_IN_BLOCK transactions below min_fee,
+        # none of them larger than MAX_EMPTY_TX_SIZE (consensus, see Block::Validate);
+        # min_fee depends on the final block size, so previously included transactions
+        # may fall below it as the block grows
         my $new_min_fee = min_fee($prev_block, $size + $p->{size});
         my $low_fee_tx = $included_zero_fee + _count_below(\@included_rates, $new_min_fee);
+        my $large_low_fee_tx = _count_below(\@included_large_rates, $new_min_fee);
         foreach my $tx (map { $cand{$_} } @{$p->{order}}) {
             # Avoid compare floating numbers
-            $low_fee_tx++ if $tx->fee == 0 || $tx->fee * 1024 < $new_min_fee * $tx->size;
+            if ($tx->fee == 0 || $tx->fee * 1024 < $new_min_fee * $tx->size) {
+                $low_fee_tx++;
+                $large_low_fee_tx++ if $tx->size > MAX_EMPTY_TX_SIZE;
+            }
         }
-        if ($low_fee_tx > MAX_EMPTY_TX_IN_BLOCK) {
+        if ($low_fee_tx > MAX_EMPTY_TX_IN_BLOCK || $large_low_fee_tx) {
             my $cur_min_fee = min_fee($prev_block, $size);
             if ($p->{fee} * 1024 < $cur_min_fee * $p->{size} &&
                 $included_zero_fee + _count_below(\@included_rates, $cur_min_fee) >= MAX_EMPTY_TX_IN_BLOCK) {
@@ -335,6 +341,7 @@ sub choose_for_block {
             }
             else {
                 _insert_rate(\@included_rates, int($tx->fee * 1024 / $tx->size));
+                _insert_rate(\@included_large_rates, int($tx->fee * 1024 / $tx->size)) if $tx->size > MAX_EMPTY_TX_SIZE;
             }
         }
         $failures = 0;
