@@ -19,7 +19,7 @@ use QBitcoin::ValueUpgraded qw(level_by_total downgrade_value);
 use QBitcoin::Log;
 use QBitcoin::Transaction;
 use QBitcoin::Slashing;
-use QBitcoin::MinFee qw(min_fee);
+use QBitcoin::MinFee qw(min_fee block_norm size_norm MIN_NORM);
 use Role::Tiny;
 
 # The checks which need nothing but the block as a peer sends it: the header and the list of the
@@ -70,6 +70,7 @@ sub validate {
             $block->reward_fund = 0;
             $block->size = sum0(map { $_->size } @{$block->transactions});
             $block->min_fee = 0;
+            $block->norm = MIN_NORM;
             if (GENESIS_HASH) {
                 $block->hash eq GENESIS_HASH
                     or return "Incorrect genesis block hash " . unpack("H*", $block->hash) . ", must be " . unpack("H*", GENESIS_HASH);
@@ -98,12 +99,15 @@ sub validate {
     my $fee = 0;
     my $stake_reward = 0;
     my $low_fee_tx = 0;
-    my $min_fee = min_fee($block->prev_block, $block_size);
+    # min_fee and the norm of the size are for the transactions which pay for a place in the block
+    my $fee_size = sum0(map { $_->size } grep { $_->is_standard || $_->is_tokens } @{$block->transactions});
+    my $min_fee = min_fee($block->prev_block, $fee_size);
+    # A block above the norm has no transaction below min_fee
+    my $low_fee_max = $fee_size > size_norm($block->prev_block) ? 0 : MAX_EMPTY_TX_IN_BLOCK;
     my $upgraded   = $block->prev_block ? $block->prev_block->upgraded   // 0 : 0;
     my $downgraded = $block->prev_block ? $block->prev_block->downgraded // 0 : 0;
     my $downgrade_pinned = $block->prev_block ? $block->prev_block->downgrade_pinned // 0 : 0;
     my $upgrade_stopped  = $block->prev_block ? $block->prev_block->upgrade_stopped  // 0 : 0;
-    my $min_tx_fee;
     my $was_standard;
     my $was_slashing;
     my $was_burn;
@@ -217,15 +221,10 @@ sub validate {
             my $tx_fee_per_kb = int($transaction->fee * 1024 / $transaction->size);
             if ($tx_fee_per_kb < $min_fee || $transaction->fee == 0) {
                 # Not below the last checkpoint: the rule of min_fee may have changed since those blocks
-                if (++$low_fee_tx > MAX_EMPTY_TX_IN_BLOCK && !skip_scripts()) {
-                    return "Too many low-fee transactions";
+                if (++$low_fee_tx > $low_fee_max && !skip_scripts()) {
+                    return $low_fee_max ? "Too many low-fee transactions" :
+                        "Low-fee transaction " . $transaction->hash_str . " in a block above the norm";
                 }
-                if ($transaction->size > MAX_EMPTY_TX_SIZE && !skip_scripts()) {
-                    return "Low-fee transaction " . $transaction->hash_str . " is too large: " . $transaction->size . " (max " . MAX_EMPTY_TX_SIZE . ")";
-                }
-            }
-            if ($transaction->fee > 0 && (!defined($min_tx_fee) || $tx_fee_per_kb < $min_tx_fee)) {
-                $min_tx_fee = $tx_fee_per_kb;
             }
             $was_standard = $transaction->hash_str;
         }
@@ -267,8 +266,7 @@ sub validate {
     $block->reward_fund = $block->prev_block ? $block->prev_block->reward_fund + $fee + $static_reward - $block_reward : 0;
     $block->size = $block_size;
     $block->min_fee = $min_fee;
-    # Cache the derived market anchor for the next block min_fee (see Block::min_tx_fee)
-    $block->{min_tx_fee} = $min_tx_fee;
+    $block->norm = block_norm($block->prev_block, $fee_size);
     return "";
 }
 

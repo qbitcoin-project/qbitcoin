@@ -21,18 +21,18 @@ use QBitcoin::Block;
 use QBitcoin::Transaction;
 use QBitcoin::Mempool;
 
-# min_fee of a block grows with its size and applies to all its transactions but one:
-# a block may have one transaction below it. This one was limited by MAX_EMPTY_TX_SIZE
+# min_fee of a block applies to all its transactions but one: a block within the norm of
+# the size may have one transaction below it. This one was limited by MAX_EMPTY_TX_SIZE
 # only when it paid nothing at all, so a transaction of any size up to MAX_TX_SIZE went
-# into a block without other paid transactions for a fee of one satoshi, whatever min_fee
-# of a block of this size was. The transaction below min_fee is not larger than
-# MAX_EMPTY_TX_SIZE now, and a larger one which pays less than the floor rate is not
-# accepted at all, as no block can have it.
+# into a block without other paid transactions for a fee of one satoshi. The transaction
+# below min_fee is not larger than MAX_EMPTY_TX_SIZE now: a larger one which pays less than
+# the floor rate is not accepted at all, and with the floor rate it is a paying one within
+# the norm and needs the surge rate above it, as any other.
 
 use constant {
     STAKE_SIZE => 176,
     SMALL_SIZE => 207,
-    MID_SIZE   => 8192,
+    OTHER_SIZE => 40000, # above the lowest norm together with the large one
     SLOT_SIZE  => MAX_EMPTY_TX_SIZE,
     LARGE_SIZE => MAX_EMPTY_TX_SIZE + 1,
     HUGE_SIZE  => MAX_TX_SIZE,
@@ -124,17 +124,16 @@ sub chosen {
 }
 
 sub block_min_fee {
-    return min_fee($best_block, STAKE_SIZE + sum0(map { $_->size } @_));
+    return min_fee($best_block, sum0(map { $_->size } @_));
 }
 
 sub hashes {
     return [ sort map { unpack("H*", $_->hash) } @_ ];
 }
 
-# The best block is a small one with min_fee on the floor
 ok(next_block(send_tx(fee_by_rate(MIN_FEE, SMALL_SIZE), shift @coins)), "Small block accepted");
-is($best_block->min_fee, MIN_FEE, "...its min_fee is on the floor");
-cmp_ok(block_min_fee(sized_tx(LARGE_SIZE, 0, undef)), '>', MIN_FEE, "A block with a large transaction needs more than the floor rate");
+is(block_min_fee(sized_tx(LARGE_SIZE, 0, undef)), MIN_FEE, "A block of a large transaction is within the norm and needs the floor rate");
+cmp_ok(block_min_fee(sized_tx(HUGE_SIZE, 0, undef)), ">", MIN_FEE, "A block of the largest one needs more");
 
 # One satoshi for the largest transaction
 {
@@ -151,10 +150,8 @@ cmp_ok(block_min_fee(sized_tx(LARGE_SIZE, 0, undef)), '>', MIN_FEE, "A block wit
     ok(next_block($tx), "...and the block with it is accepted");
 }
 
-# The floor rate for the largest transaction: it may be valid for a block which follows
-# large ones, but not for the block after a small one
-ok(next_block(send_tx(fee_by_rate(MIN_FEE, SMALL_SIZE), shift @coins)), "Small block accepted");
-ok(next_block(send_tx(fee_by_rate(MIN_FEE, SMALL_SIZE), shift @coins)), "...and one more, for min_fee on the floor");
+# The floor rate for the largest transaction: it may be valid for a block after the norm
+# has grown that much, but not now
 {
     my $tx = sized_tx(HUGE_SIZE, fee_by_rate(MIN_FEE, HUGE_SIZE), shift @rich);
     send_raw_tx($tx);
@@ -165,23 +162,24 @@ ok(next_block(send_tx(fee_by_rate(MIN_FEE, SMALL_SIZE), shift @coins)), "...and 
     QBitcoin::Transaction->get($tx->hash)->drop;
 }
 
-# A large transaction which pays min_fee of its block is a paying one, as before
+# A large transaction on the floor rate is a paying one in a block within the norm
 {
-    my $probe = sized_tx(LARGE_SIZE, 0, undef);
-    my $tx = sized_tx(LARGE_SIZE, fee_by_rate(block_min_fee($probe), LARGE_SIZE), shift @coins);
+    my $tx = sized_tx(LARGE_SIZE, fee_by_rate(MIN_FEE, LARGE_SIZE), shift @coins);
     send_raw_tx($tx);
-    cmp_ok(rate($tx), '>=', block_min_fee($tx), "Large transaction pays min_fee of the block with it");
+    cmp_ok(rate($tx), ">=", block_min_fee($tx), "Large transaction pays min_fee of the block with it");
     is_deeply(hashes(chosen()), hashes($tx), "...and is chosen for the next block");
-    # One more transaction raises min_fee above the rate of the large one: they do not
-    # go into the same block, whichever of them pays more
-    my $other = sized_tx(MID_SIZE, fee_by_rate(block_min_fee($tx) * 2, MID_SIZE), shift @coins);
+    # One more transaction makes the block above the norm: each of them needs the surge
+    # rate there, and the large one on the floor rate does not go with it
+    my $other = sized_tx(OTHER_SIZE, 0, undef);
+    $other = sized_tx(OTHER_SIZE, fee_by_rate(block_min_fee($tx, $other), OTHER_SIZE), shift @rich);
     send_raw_tx($other);
     cmp_ok(rate($tx), "<", block_min_fee($tx, $other), "With one more transaction the large one is below min_fee");
     cmp_ok(rate($other), ">=", block_min_fee($tx, $other), "...and this one pays it");
     is_deeply(hashes(chosen()), hashes($other), "...only the one which pays more is chosen");
     ok(!next_block($tx, $other), "...and the block with both is rejected");
     ok(next_block($other), "...the block with the other one is accepted");
-    QBitcoin::Transaction->get($tx->hash)->drop;
+    is_deeply(hashes(chosen()), hashes($tx), "The large one is chosen for the block after it");
+    ok(next_block($tx), "...and that block is accepted");
 }
 
 done_testing();

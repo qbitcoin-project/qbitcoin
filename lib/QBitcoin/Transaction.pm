@@ -1577,9 +1577,9 @@ sub validate {
                 $self->hash_str, $self->fee);
             return -1;
         }
-        # A transaction below min_fee of its block may not be larger than MAX_EMPTY_TX_SIZE
-        # (see Block::Validate), and min_fee of such block is not less than MIN_FEE.
-        # As min_fee, it is not checked below the last checkpoint
+        # The transaction below min_fee of its block is not larger than MAX_EMPTY_TX_SIZE. Such
+        # block is within the norm and its min_fee is MIN_FEE (see QBitcoin::MinFee), so this
+        # does not depend on the block. As min_fee, it is not checked below the last checkpoint
         if (!skip_scripts() && $self->size > MAX_EMPTY_TX_SIZE && $self->fee * 1024 < MIN_FEE * $self->size) {
             Warningf("Transaction %s with fee %lu has too large size %u, fee must be at least %u per kb if size > %u bytes",
                 $self->hash_str, $self->fee, $self->size, MIN_FEE, MAX_EMPTY_TX_SIZE);

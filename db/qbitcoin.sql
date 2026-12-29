@@ -11,7 +11,8 @@ CREATE TABLE `block` (
   reward_fund bigint unsigned NOT NULL DEFAULT 0,
   min_fee bigint unsigned NOT NULL DEFAULT 0,
   prev_hash binary(32) DEFAULT NULL,
-  merkle_root binary(32) NOT NULL
+  merkle_root binary(32) NOT NULL,
+  norm int unsigned NOT NULL DEFAULT 65536
 );
 CREATE UNIQUE INDEX `block_hash` ON `block` (hash);
 CREATE INDEX `block_time` ON `block` (time);
