@@ -11,7 +11,7 @@ use QBitcoin::Const;
 use QBitcoin::BlockchainParams;
 use QBitcoin::Log;
 use QBitcoin::ValueUpgraded qw(level_by_total);
-use QBitcoin::MinFee qw(min_fee);
+use QBitcoin::MinFee qw(min_fee size_norm);
 use QBitcoin::Transaction;
 use QBitcoin::Coinbase;
 
@@ -267,8 +267,10 @@ sub choose_for_block {
     my %failed;   # candidate hash -> 1: package did not fit; cleared if the package shrinks
     my $failures = 0;
     my @included_rates;    # sorted int(fee*1024/size) of selected standard txs with fee > 0
-    my @included_large_rates; # the same of those larger than MAX_EMPTY_TX_SIZE
     my $included_zero_fee = 0;
+    # min_fee is for the size of the transactions chosen here: the ones before them are exempt from it
+    my $fee_size = 0;
+    my $norm = size_norm($prev_block);
 
     while (@heap) {
         my $top = $heap[0];
@@ -294,23 +296,21 @@ sub choose_for_block {
             next;
         }
         # The block may contain at most MAX_EMPTY_TX_IN_BLOCK transactions below min_fee,
-        # none of them larger than MAX_EMPTY_TX_SIZE (consensus, see Block::Validate);
-        # min_fee depends on the final block size, so previously included transactions
-        # may fall below it as the block grows
-        my $new_min_fee = min_fee($prev_block, $size + $p->{size});
+        # and none in a block above the norm (consensus, see Block::Validate); min_fee
+        # depends on the final size, so previously included transactions may fall below
+        # it as the block grows
+        my $new_min_fee = min_fee($prev_block, $fee_size + $p->{size});
+        my $low_fee_max = $fee_size + $p->{size} > $norm ? 0 : MAX_EMPTY_TX_IN_BLOCK;
         my $low_fee_tx = $included_zero_fee + _count_below(\@included_rates, $new_min_fee);
-        my $large_low_fee_tx = _count_below(\@included_large_rates, $new_min_fee);
         foreach my $tx (map { $cand{$_} } @{$p->{order}}) {
             # Avoid compare floating numbers
-            if ($tx->fee == 0 || $tx->fee * 1024 < $new_min_fee * $tx->size) {
-                $low_fee_tx++;
-                $large_low_fee_tx++ if $tx->size > MAX_EMPTY_TX_SIZE;
-            }
+            $low_fee_tx++ if $tx->fee == 0 || $tx->fee * 1024 < $new_min_fee * $tx->size;
         }
-        if ($low_fee_tx > MAX_EMPTY_TX_IN_BLOCK || $large_low_fee_tx) {
-            my $cur_min_fee = min_fee($prev_block, $size);
+        if ($low_fee_tx > $low_fee_max) {
+            my $cur_min_fee = min_fee($prev_block, $fee_size);
+            my $cur_low_fee_max = $fee_size > $norm ? 0 : MAX_EMPTY_TX_IN_BLOCK;
             if ($p->{fee} * 1024 < $cur_min_fee * $p->{size} &&
-                $included_zero_fee + _count_below(\@included_rates, $cur_min_fee) >= MAX_EMPTY_TX_IN_BLOCK) {
+                $included_zero_fee + _count_below(\@included_rates, $cur_min_fee) >= $cur_low_fee_max) {
                 # No remaining package has feerate above this one, so all are below min_fee
                 # and need a low-fee slot; the quota is exhausted and min_fee only grows
                 last;
@@ -335,13 +335,13 @@ sub choose_for_block {
                 }
             }
             $size += $tx->size;
+            $fee_size += $tx->size;
             $tx_in_block++;
             if ($tx->fee == 0) {
                 $included_zero_fee++;
             }
             else {
                 _insert_rate(\@included_rates, int($tx->fee * 1024 / $tx->size));
-                _insert_rate(\@included_large_rates, int($tx->fee * 1024 / $tx->size)) if $tx->size > MAX_EMPTY_TX_SIZE;
             }
         }
         $failures = 0;

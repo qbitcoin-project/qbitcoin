@@ -44,7 +44,7 @@ use QBitcoin::Transaction;
 use QBitcoin::Block;
 use QBitcoin::Mempool;
 use QBitcoin::MyAddress;
-use QBitcoin::MinFee qw(min_fee MIN_FEE FEE_LINEAR_SIZE);
+use QBitcoin::MinFee qw(min_fee block_norm size_norm MIN_FEE);
 use QBitcoin::ProtocolState qw(blockchain_synced mempool_synced);
 use Bitcoin::Address qw(is_btc_address btc_address_to_scriptpubkey);
 
@@ -1250,22 +1250,18 @@ sub check_tx_tokens_balance {
 
 # estimate_fee($tx_size, $economical, @targets) - the lowest fee rates with which a transaction
 # of the given size is included as a paying one in the next blocks, by the number of blocks.
-# min_fee of a block grows with its size and applies to all its transactions (see
-# QBitcoin::MinFee and Block::Validate), so the rate fits a block when it is not less than
-# min_fee of the block with the stake, this transaction and all mempool transactions paying
-# this rate or more. Transactions which do not fit such block at their own rate wait for the
-# only slot for a transaction below min_fee (MAX_EMPTY_TX_IN_BLOCK); the estimate does not
-# rely on this slot and is above their rate.
+# min_fee of a block depends on the size of its transactions and applies to all of them (see
+# QBitcoin::MinFee and Block::Validate): it is MIN_FEE up to the norm of the size and the
+# surge rate above it. So the rate fits a block when it is not less than min_fee of the block
+# of this transaction and all mempool transactions paying this rate or more: either they are
+# within the norm together, or each of them pays the surge rate. The transactions which do not
+# fit such block at their own rate wait, and the estimate is above their rate.
 # The rate for the next blocks is found on the blocks built of the mempool one after another:
-# the transactions before us leave it, and min_fee for the same block size reduces with each
-# block. New transactions hold min_fee up, so only the economical estimate counts on this
-# reduction; the conservative one is not less than the rate needed after the best block
-# with the same transactions remaining.
-# After the blocks which take the whole mempool no transaction is before us, and the block
-# before ours is not known: it depends on the transactions received by that time. The estimate
-# for these targets is the rate of a paying transaction in a block after an empty one with
-# min_fee on the floor: the rate for the largest growth of the block size. After the blocks
-# with paying transactions min_fee follows their rates and may be above it, see QBitcoin::MinFee.
+# the transactions before us leave it. The blocks above the norm raise it; only the economical
+# estimate counts on this, the conservative one is not less than the rate needed with the norm
+# of the best block and the same transactions remaining.
+# After the blocks which take the whole mempool no transaction is before us, and the rate is
+# min_fee of a block of this transaction alone.
 # The rate for a size fits any smaller transaction. Without the size the estimate is for
 # the size which depends on the target, see target_tx_size().
 # Returns ({ $target => $fee_per_kb }, $error), the fee is in satoshi per 1024 bytes
@@ -1283,12 +1279,11 @@ sub estimate_fee {
     my @mempool = map { [ int($_->fee * 1024 / $_->size), $_->size ] }
         sort { $b->fee * $a->size <=> $a->fee * $b->size || ($a->received_time // 0) <=> ($b->received_time // 0) }
         grep { ($_->is_standard || $_->is_tokens) && $_->fee > 0 } QBitcoin::Transaction->mempool_list();
-    my $stake_size = stake_size($height);
     my %targets; # by the transaction size
     push @{$targets{$tx_size // target_tx_size($_)}}, $_ foreach @targets;
     my %fee;
     foreach my $size (keys %targets) {
-        my $fee = fee_by_blocks($best_block, $stake_size, $size, $economical, max(@{$targets{$size}}), [ @mempool ]);
+        my $fee = fee_by_blocks($best_block, $size, $economical, max(@{$targets{$size}}), [ @mempool ]);
         $fee{$_} = $fee->[min($_, scalar @$fee) - 1] foreach @{$targets{$size}};
     }
     return (\%fee, undef);
@@ -1298,8 +1293,8 @@ sub estimate_fee {
 # next block is for a large transaction and fits almost any one, the estimates for the next
 # targets are for smaller ones. So the estimates show the range of the rates which make sense
 # now even if the mempool is taken by the next block; a transaction larger than the size for
-# its target may be below min_fee of its block and wait for the slot for such transaction.
-use constant TARGET_TX_SIZE => (FEE_LINEAR_SIZE, FEE_LINEAR_SIZE >> 2, FEE_LINEAR_SIZE >> 4, FEE_LINEAR_SIZE >> 6);
+# its target may not fit the norm with the ones before it and wait.
+use constant TARGET_TX_SIZE => (32768, 8192, 2048, 512);
 
 sub target_tx_size {
     my ($target) = @_;
@@ -1311,27 +1306,21 @@ sub target_tx_size {
 # block, for $blocks at most, see estimate_fee(). @$mempool is as for block_fee(),
 # the transactions of the blocks are removed from it
 sub fee_by_blocks {
-    my ($best_block, $stake_size, $tx_size, $economical, $blocks, $mempool) = @_;
-    my $size = $stake_size + $tx_size;
-    my $empty_block = QBitcoin::Block->new(size => $stake_size, min_fee => MIN_FEE, min_tx_fee => undef);
+    my ($best_block, $tx_size, $economical, $blocks, $mempool) = @_;
     my @fee;
-    for (my $prev_block = $best_block; ; $prev_block = take_block($prev_block, $stake_size, $mempool)) {
-        if (@fee && !@$mempool) {
-            # No transaction is before us; the rate which fits a block fits any target after it
-            push @fee, min(block_fee($empty_block, $size, $mempool), $fee[-1]);
-            last;
-        }
-        my $fee = block_fee($prev_block, $size, $mempool);
-        $fee = max($fee, block_fee($best_block, $size, $mempool)) if !$economical && @fee;
+    for (my $prev_block = $best_block; ; $prev_block = take_block($prev_block, $mempool)) {
+        my $fee = block_fee($prev_block, $tx_size, $mempool);
+        $fee = max($fee, block_fee($best_block, $tx_size, $mempool)) if !$economical && @fee;
         # The rate which fits a block fits any target after it
         push @fee, @fee ? min($fee, $fee[-1]) : $fee;
-        last if @fee >= $blocks;
+        # With no transaction before us the next blocks need the same
+        last if @fee >= $blocks || !@$mempool;
     }
     return \@fee;
 }
 
 # The lowest fee rate with which a transaction is included as a paying one in the block
-# after $prev_block; $size is the block size with this transaction and without the mempool ones
+# after $prev_block; $size is the size of this transaction, the mempool ones before it are added
 sub block_fee {
     my ($prev_block, $size, $mempool) = @_;
     my $fee = max(min_fee($prev_block, $size), MIN_FEE);
@@ -1352,11 +1341,12 @@ sub block_fee {
 
 # The block after $prev_block built of the mempool by the rules of QBitcoin::Mempool::choose_for_block,
 # each transaction by itself (without packages). Removes the chosen transactions from @$mempool,
-# returns the block as the previous one for the next block: with its size, min_fee and min_tx_fee only
+# returns the block as the previous one for the next block: with its norm only
 sub take_block {
-    my ($prev_block, $size, $mempool) = @_;
+    my ($prev_block, $mempool) = @_;
+    my $norm = size_norm($prev_block);
+    my $size = 0;
     my @rates; # of the chosen transactions, descending
-    my @large; # for each of them: is it larger than MAX_EMPTY_TX_SIZE
     my @rest;
     my $failures = 0;
     while (my $tx = shift @$mempool) {
@@ -1364,20 +1354,18 @@ sub take_block {
         my $fit = @rates + 1 < MAX_TX_IN_BLOCK && $size + $tx_size <= MAX_BLOCK_SIZE;
         if ($fit) {
             # The block may contain at most MAX_EMPTY_TX_IN_BLOCK transactions below min_fee,
-            # none of them larger than MAX_EMPTY_TX_SIZE, and the chosen ones may fall below
-            # it as the block grows
+            # and none in a block above the norm; the chosen ones may fall below it as the
+            # block grows
             my $min_fee = min_fee($prev_block, $size + $tx_size);
+            my $low_fee_max = $size + $tx_size > $norm ? 0 : MAX_EMPTY_TX_IN_BLOCK;
             my $low_fee_tx = $rate < $min_fee ? 1 : 0;
-            my $large_low_fee_tx = $low_fee_tx && $tx_size > MAX_EMPTY_TX_SIZE;
-            for (my $i = $#rates; $i >= 0 && $rates[$i] < $min_fee && $low_fee_tx <= MAX_EMPTY_TX_IN_BLOCK; $i--) {
+            for (my $i = $#rates; $i >= 0 && $rates[$i] < $min_fee && $low_fee_tx <= $low_fee_max; $i--) {
                 $low_fee_tx++;
-                $large_low_fee_tx ||= $large[$i];
             }
-            $fit = $low_fee_tx <= MAX_EMPTY_TX_IN_BLOCK && !$large_low_fee_tx;
+            $fit = $low_fee_tx <= $low_fee_max;
         }
         if ($fit) {
             push @rates, $rate;
-            push @large, $tx_size > MAX_EMPTY_TX_SIZE;
             $size += $tx_size;
             $failures = 0;
         }
@@ -1387,24 +1375,7 @@ sub take_block {
         }
     }
     unshift @$mempool, @rest;
-    # As in Block::Validate: the lowest rate of the transactions of the block is the anchor
-    # for min_fee of the next block (see Block::min_tx_fee)
-    return QBitcoin::Block->new(size => $size, min_fee => min_fee($prev_block, $size), min_tx_fee => $rates[-1]);
-}
-
-# The stake transaction is a part of the block size, and its size in the next block
-# depends on the validator: take the largest one of the recent blocks
-sub stake_size {
-    my ($height) = @_;
-    my $stake_size = 0;
-    for (my $h = $height; $h >= 0 && $h > $height - INCORE_LEVELS; $h--) {
-        my $block = QBitcoin::Block->best_block($h)
-            or last;
-        my $stake = $block->transactions->[0]
-            or next;
-        $stake_size = $stake->size if $stake->is_stake && $stake_size < $stake->size;
-    }
-    return $stake_size;
+    return QBitcoin::Block->new(norm => block_norm($prev_block, $size));
 }
 
 1;

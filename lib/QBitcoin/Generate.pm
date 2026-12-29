@@ -842,7 +842,7 @@ sub _generate {
     my $prev_height = $prev_block ? $prev_block->height : -1;
     # The upper limit for the stake tx size: the transactions are chosen for the block
     # before the stake is signed (it signs them), and the signed stake must not turn
-    # out larger, or min_fee of the block could rise above the chosen transactions.
+    # out larger, or the block could exceed MAX_BLOCK_SIZE with the chosen transactions.
     # Nothing is signed here, see make_stake_tx
     my $stake_tx = make_stake_tx("0e0", "", $timeslot, $prev_height);
     my $size = $stake_tx ? $stake_tx->size : 0;
