@@ -1356,6 +1356,7 @@ sub block_fee {
 sub take_block {
     my ($prev_block, $size, $mempool) = @_;
     my @rates; # of the chosen transactions, descending
+    my @large; # for each of them: is it larger than MAX_EMPTY_TX_SIZE
     my @rest;
     my $failures = 0;
     while (my $tx = shift @$mempool) {
@@ -1363,16 +1364,20 @@ sub take_block {
         my $fit = @rates + 1 < MAX_TX_IN_BLOCK && $size + $tx_size <= MAX_BLOCK_SIZE;
         if ($fit) {
             # The block may contain at most MAX_EMPTY_TX_IN_BLOCK transactions below min_fee,
-            # and the chosen ones may fall below it as the block grows
+            # none of them larger than MAX_EMPTY_TX_SIZE, and the chosen ones may fall below
+            # it as the block grows
             my $min_fee = min_fee($prev_block, $size + $tx_size);
             my $low_fee_tx = $rate < $min_fee ? 1 : 0;
+            my $large_low_fee_tx = $low_fee_tx && $tx_size > MAX_EMPTY_TX_SIZE;
             for (my $i = $#rates; $i >= 0 && $rates[$i] < $min_fee && $low_fee_tx <= MAX_EMPTY_TX_IN_BLOCK; $i--) {
                 $low_fee_tx++;
+                $large_low_fee_tx ||= $large[$i];
             }
-            $fit = $low_fee_tx <= MAX_EMPTY_TX_IN_BLOCK;
+            $fit = $low_fee_tx <= MAX_EMPTY_TX_IN_BLOCK && !$large_low_fee_tx;
         }
         if ($fit) {
             push @rates, $rate;
+            push @large, $tx_size > MAX_EMPTY_TX_SIZE;
             $size += $tx_size;
             $failures = 0;
         }

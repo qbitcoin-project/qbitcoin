@@ -220,6 +220,9 @@ sub validate {
                 if (++$low_fee_tx > MAX_EMPTY_TX_IN_BLOCK && !skip_scripts()) {
                     return "Too many low-fee transactions";
                 }
+                if ($transaction->size > MAX_EMPTY_TX_SIZE && !skip_scripts()) {
+                    return "Low-fee transaction " . $transaction->hash_str . " is too large: " . $transaction->size . " (max " . MAX_EMPTY_TX_SIZE . ")";
+                }
             }
             if ($transaction->fee > 0 && (!defined($min_tx_fee) || $tx_fee_per_kb < $min_tx_fee)) {
                 $min_tx_fee = $tx_fee_per_kb;

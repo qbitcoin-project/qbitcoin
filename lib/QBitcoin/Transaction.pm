@@ -30,6 +30,7 @@ use QBitcoin::Notify;
 use QBitcoin::ProtocolState qw(skip_scripts blockchain_synced);
 use QBitcoin::Generate::Control;
 use QBitcoin::Coins;
+use QBitcoin::MinFee qw(MIN_FEE);
 use Bitcoin::Serialized;
 use Bitcoin::Address qw(is_btc_address scriptpubkey_to_btc_address);
 use QBitcoin::MyAddress;
@@ -1576,9 +1577,12 @@ sub validate {
                 $self->hash_str, $self->fee);
             return -1;
         }
-        if ($self->fee == 0 && $self->size > MAX_EMPTY_TX_SIZE) {
-            Warningf("Transaction %s with zero fee has too large size %u, fee must be at least 1 satoshi if size > %u bytes",
-                $self->hash_str, $self->size, MAX_EMPTY_TX_SIZE);
+        # A transaction below min_fee of its block may not be larger than MAX_EMPTY_TX_SIZE
+        # (see Block::Validate), and min_fee of such block is not less than MIN_FEE.
+        # As min_fee, it is not checked below the last checkpoint
+        if (!skip_scripts() && $self->size > MAX_EMPTY_TX_SIZE && $self->fee * 1024 < MIN_FEE * $self->size) {
+            Warningf("Transaction %s with fee %lu has too large size %u, fee must be at least %u per kb if size > %u bytes",
+                $self->hash_str, $self->fee, $self->size, MIN_FEE, MAX_EMPTY_TX_SIZE);
             return -1;
         }
         # Signcheck for stake transaction depends on block it relates to,
