@@ -2,11 +2,11 @@
 use warnings;
 use strict;
 
-# The scripts of a stake transaction are executed for each block it is included in, so the
-# node takes a stake transaction only when it is delivered for a pending block which waits
-# for it, and one delivery is for one block. Each check of the scripts is then paid by the
-# delivery of the transaction: small blocks can not have a large stake transaction checked
-# again and again for free.
+# The scripts of a stake transaction are executed for each block it is included in, unless it
+# signs the same data there, so the node takes a stake transaction only when it is delivered
+# for a pending block which waits for it, and one delivery is for one block. Each check of the
+# scripts is then paid by the delivery of the transaction: small blocks can not have a large
+# stake transaction checked again and again for free.
 
 use FindBin '$Bin';
 use lib ("$Bin/../lib", "$Bin/lib");
@@ -92,16 +92,15 @@ is(received("b1", "b2"), 1, "one delivery of the stake transaction is for one of
 is($stake_checks, 1, "its scripts are checked once");
 tx_msg($connection, $stake);
 is(received("b1", "b2"), 2, "the other block is received with the second delivery");
-is($stake_checks, 2, "the scripts are checked for it");
+is($stake_checks, 1, "the scripts are not executed again: the transaction signs the same data there");
 tx_msg($connection, $stake);
-is($stake_checks, 2, "one more delivery checks nothing: no block waits for it");
+is($stake_checks, 1, "one more delivery checks nothing: no block waits for it");
 
 block_msg($connection, 1, "b3", "a0", 130, @txs);
 is(received("b3"), 0, "a block with the known stake transaction waits for its own delivery");
-is($stake_checks, 2, "nothing is checked before the delivery");
 tx_msg($connection, $stake);
 is(received("b3"), 1, "the block is received with the delivery");
-is($stake_checks, 3, "the scripts are checked for it");
+is($stake_checks, 1, "the scripts are not executed for it either");
 
 # Two peers: the block of the second peer is the older one
 block_msg($connection2, 1, "c1", "a0", 140, @txs);
@@ -112,7 +111,7 @@ tx_msg($connection, $stake);
 is(received("c1"), 0, "a peer can not deliver it for the block of another peer");
 tx_msg($connection2, $stake);
 is(received("c1"), 1, "the block is received when its peer delivers the stake transaction");
-is($stake_checks, 5, "the scripts are checked once for each of the two blocks");
+is($stake_checks, 1, "nothing is executed for these blocks: the transaction signs the same data there");
 
 # The transactions of the pending block of the first peer are requested from the second one
 block_msg($connection,  1, "d1", "a0", 160, @txs);
@@ -120,12 +119,15 @@ block_msg($connection2, 1, "d1", "a0", 160, @txs);
 tx_msg($connection2, $stake);
 is(received("d1"), 1, "the stake transaction is taken from the peer it was requested from");
 
-# The same when the block waited for its ancestor and the ancestor came from the second peer
+# The same when the block waited for its ancestor and the ancestor came from the second peer.
+# It is a block of another time and ancestor: the stake transaction signs other data there
 my $coinbase = send_tx(0, undef);
 block_msg($connection,  2, "g2", "g1", 300, @txs);
 block_msg($connection2, 1, "g1", "a0", 200, $coinbase);
+is($stake_checks, 1, "nothing is checked before the delivery");
 tx_msg($connection2, $stake);
 is(received("g2"), 1, "...and from the peer which sent the ancestor of the block");
+is($stake_checks, 2, "the scripts are executed for the block which signs other data");
 
 # The deliveries are counted while the stake transaction waits for its input
 my $coin2 = make_tx(undef, 0);

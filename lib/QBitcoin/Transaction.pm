@@ -1461,11 +1461,20 @@ sub valid_for_block {
     my $self = shift;
     my ($block) = @_;
     if ($self->is_stake) {
-        $self->block_sign_data = $block->sign_data;
-        delete $self->{sign_hash}; # signed data includes block_sign_data
-        if (!skip_scripts()) {
-            $self->check_input_script == 0
-                or return -1;
+        # The scripts depend on the transaction and on the data of the block it signs, so they are not
+        # executed again for the same signed data: the transaction is checked when its block takes it
+        # (see QBitcoin::Block::take_stake) and then when the block is validated. The locks set by the
+        # scripts are kept in the transaction, so only the last check is remembered
+        my $sign_data = $block->sign_data;
+        if (($self->{script_sign_data} // "") ne $sign_data) {
+            delete $self->{script_sign_data};
+            $self->block_sign_data = $sign_data;
+            delete $self->{sign_hash}; # signed data includes block_sign_data
+            if (!skip_scripts()) {
+                $self->check_input_script == 0
+                    or return -1;
+                $self->{script_sign_data} = $sign_data;
+            }
         }
     }
     if (!skip_scripts()) {

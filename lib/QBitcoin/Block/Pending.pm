@@ -201,8 +201,8 @@ sub awaits_tx {
     return exists $PENDING_TX_BLOCK{$tx_hash};
 }
 
-# The scripts of a stake transaction are executed for each block it is included in (see
-# Transaction::valid_for_block), so the transaction is a part of its block: a block takes it only when
+# The scripts of a stake transaction are executed for each block it is included in, unless it signs the same
+# data there (see Transaction::valid_for_block), so the transaction is a part of its block: a block takes it only when
 # it is delivered for this block, and one delivery is for one block. Then each execution of the scripts
 # is paid by the delivery of the transaction, a small block can not have a large stake transaction
 # checked again for free.
@@ -283,24 +283,39 @@ sub recv_pending_tx {
 # block only, as a stake transaction delivered for a block is (see stake_delivered). It is taken when the
 # ancestor of the block is received: its inputs are confirmed in the branch of the block, so all of them
 # are known then, and the block is incorrect if one is not.
+# The transaction is checked for the block at once (its scripts and locks, see Transaction::valid_for_block):
+# all it needs is the header and the list of the block, so a block with an incorrect one is refused
+# before its other transactions are requested, and the scripts are not executed again for this block.
 # Returns 0 if the block has the transaction or came without one, -1 if the block is incorrect:
 # its sender is punished as for any incorrect block (see receive)
 sub take_stake {
     my $self = shift;
     my $stake = delete $self->{attached_stake}
         or return 0;
+    my $err;
     if (my $known = QBitcoin::Transaction->get_by_hash($stake->hash)) {
         # It is the stake transaction of another block as well
         $known->add_to_cache() unless $known->is_cached;
         $stake = $known;
     }
-    elsif (my $err = _receive_stake($stake, $self)) {
+    else {
+        $err = _receive_stake($stake, $self);
+    }
+    if (!$err) {
+        $self->add_tx($stake);
+        if ($stake->valid_for_block($self) != 0) {
+            $err = "does not fit the block";
+            # The transaction is dropped unless another block has it
+            delete $self->{tx_by_hash}->{$stake->hash};
+            $stake->del_from_block($self);
+        }
+    }
+    if ($err) {
         Warningf("Incorrect stake transaction %s of block %s from %s: %s", $stake->hash_str, $self->hash_str,
             $self->received_from ? $self->received_from->peer->id : "me", $err);
         $self->received_from->abort("invalid_block") if $self->received_from && $self->received_from->connection;
         return -1;
     }
-    $self->add_tx($stake);
     return 0;
 }
 

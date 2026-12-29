@@ -5,8 +5,9 @@ use strict;
 # A peer with FEATURE_BLOCK_STAKE sends the stake transaction of a block with the block, in the
 # "block" and "blocks" messages, and gets our blocks the same way. The transaction is not
 # requested then, and a block with all the other transactions known is received at once.
-# - the transaction which came with a block is for this block only: its scripts are checked
-#   once for each block it came with;
+# - the transaction which came with a block is for this block only: it is checked for the block
+#   when the block takes it, before the other transactions of the block are requested, and its
+#   scripts are executed once for the data it signs there;
 # - it is taken when the ancestor of the block is received, its inputs are known then;
 #   a stake transaction with an unknown input makes the block incorrect;
 # - a block which came with its stake transaction takes the place of the same pending block
@@ -32,7 +33,8 @@ use QBitcoin::Connection;
 use QBitcoin::Peer;
 use QBitcoin::Block;
 use QBitcoin::Transaction;
-use QBitcoin::ProtocolState qw(blockchain_synced);
+use QBitcoin::ProtocolState qw(blockchain_synced skip_scripts);
+use QBitcoin::Script::OpCodes qw(:OPCODES);
 use Bitcoin::Serialized;
 
 #$config->{debug} = 1;
@@ -120,7 +122,8 @@ my $coin  = send_tx(0, undef);
 my $coin2 = send_tx(0, undef);
 my $coin3 = send_tx(0, undef);
 my $funds = send_tx(0, undef);
-send_block(0, "a0", undef, 100, $coin, $coin2, $coin3, $funds);
+my $bad_coin = send_tx(0, undef, OP_0); # nothing can spend it
+send_block(0, "a0", undef, 100, $coin, $coin2, $coin3, $funds, $bad_coin);
 my $fee_tx = send_tx(1, $funds); # the reward of the blocks with the stake transaction
 send_block(1, "x1", "a0", 1000, send_tx(0, undef));
 # The stake transaction has no signature to check, so it fits any block;
@@ -135,19 +138,70 @@ is(scalar(requested_tx()), 0, "nothing is requested for it");
 is($stake_checks, 1, "the scripts of the stake transaction are checked once");
 block_msg($connection, 1, "b2", "a0", 120, @txs);
 is(received("b2"), 1, "another block with the same stake transaction is received as well");
-is($stake_checks, 2, "the scripts are checked for it");
+is($stake_checks, 1, "the scripts are not executed again: the transaction signs the same data there");
 tx_msg($connection, $stake);
-is($stake_checks, 2, "the stake transaction sent alone checks nothing: no block waits for it");
+is($stake_checks, 1, "the stake transaction sent alone checks nothing: no block waits for it");
 
 # The other transactions of the block are requested, the stake transaction is not
 my $stake3 = make_tx($coin3, -1);
 my $unknown_tx = make_tx(undef, 0);
 @sent = ();
+$stake_checks = 0;
 is(block_msg($connection, 2, "c2", "x1", 1030, $stake3, $fee_tx, $unknown_tx), 0, "a block with an unknown transaction");
 is_deeply([ requested_tx() ], [ $unknown_tx->hash ], "only this transaction is requested");
 ok(QBitcoin::Transaction->get($stake3->hash), "the stake transaction is taken");
+is($stake_checks, 1, "...and checked for the block");
 tx_msg($connection, $unknown_tx);
 is(received("c2"), 1, "the block is received with the transaction");
+is($stake_checks, 1, "the scripts are not executed again when the block is validated");
+
+# A stake transaction which does not fit the block: the other transactions are not requested
+my $unknown_tx2 = make_tx(undef, 0);
+my $bad_stake = make_tx($bad_coin, -1);
+@sent = ();
+$stake_checks = 0;
+is(block_msg($connection, 1, "h1", "a0", 135, $bad_stake, $fee_tx, $unknown_tx2), -1,
+    "a block with a stake transaction which can not spend its input is incorrect");
+is($stake_checks, 1, "the scripts of the transaction are checked");
+is(scalar(requested_tx()), 0, "the unknown transaction of the block is not requested");
+ok(scalar(grep { $_->[0] eq "reject" } @sent), "the peer is told about it");
+ok(!QBitcoin::Block->pending_block("h1") && !received("h1"), "the block is not kept");
+ok(!QBitcoin::Transaction->get($bad_stake->hash), "...and neither is its stake transaction");
+# The same when the block waited for its ancestor
+$bad_stake = make_tx($bad_coin, -1);
+my $coin6 = make_tx(undef, 0);
+@sent = ();
+$stake_checks = 0;
+is(block_msg($connection, 3, "i3", "i2", 310, $bad_stake, $fee_tx, $unknown_tx2), 0, "such a block with an unknown ancestor");
+ok(QBitcoin::Block->pending_block("i3"), "...waits for the ancestor");
+is($stake_checks, 0, "nothing is checked yet");
+@sent = ();
+block_msg($connection, 2, "i2", "x1", 1020, $coin6);
+tx_msg($connection, $coin6);
+is(received("i2"), 1, "the ancestor is received");
+is($stake_checks, 1, "the scripts of the stake transaction are checked then");
+ok(!QBitcoin::Block->pending_block("i3") && !received("i3"), "the block is dropped");
+ok(!QBitcoin::Transaction->get($bad_stake->hash), "...with its stake transaction");
+is_deeply([ requested_tx() ], [ $coin6->hash ], "its unknown transaction is not requested");
+ok(scalar(grep { $_->[0] eq "reject" } @sent), "the peer is told about it");
+
+# The scripts are executed again when the transaction signs other data: the locks they set are of the last check
+my ($block_a, $block_b) = (make_block(1, "j1", "a0", 100, @txs), make_block(2, "j2", "x1", 100, @txs));
+$stake->valid_for_block($block_b);
+$stake_checks = 0;
+$stake->valid_for_block($block_a) foreach 1, 2;
+is($stake_checks, 1, "a stake transaction is checked once for a block");
+$stake->valid_for_block($block_b);
+is($stake->valid_for_block($block_a), 0, "it fits the block after it was checked for another one");
+is($stake_checks, 3, "...with its scripts executed again");
+# A check with no scripts executed is not a check of the scripts
+skip_scripts(1);
+$stake->valid_for_block($block_b);
+skip_scripts(0);
+$stake_checks = 0;
+$stake->valid_for_block($block_a);
+is($stake_checks, 1, "the scripts are executed after a check for another block which skipped them");
+is($stake->block_sign_data, $block_a->sign_data, "...for the data of this block");
 
 # The block waits for its ancestor: the input of its stake transaction is created there
 my $coin4 = make_tx(undef, 0);
@@ -186,12 +240,12 @@ ok(!QBitcoin::Block->pending_block("f1") && !received("f1"), "the block is not k
 
 # A peer without the feature sends the block alone, the stake transaction is requested from it
 @sent = ();
-is(block_msg($connection2, 1, "g1", "a0", 160, @txs), 0, "a block from a peer without the feature");
+is(block_msg($connection2, 2, "g1", "x1", 160, @txs), 0, "a block from a peer without the feature");
 is_deeply([ requested_tx() ], [ $stake->hash ], "its stake transaction is requested");
 is(received("g1"), 0, "the block waits for it");
 # ...and the same block with its stake transaction takes the place of the pending one
 $stake_checks = 0;
-is(block_msg($connection, 1, "g1", "a0", 160, @txs), 0, "the same block with its stake transaction");
+is(block_msg($connection, 2, "g1", "x1", 160, @txs), 0, "the same block with its stake transaction");
 is(received("g1"), 1, "...is received");
 is($stake_checks, 1, "the scripts are checked once");
 tx_msg($connection2, $stake);
