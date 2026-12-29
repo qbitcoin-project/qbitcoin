@@ -244,12 +244,13 @@ sub receive {
         # add their weight to the branch, but no penalty: a heavier branch of the peers replaces
         # them as is. Otherwise a node which did not get the blocks of the peers for a while
         # (network, wrong clock) and built its own branch meanwhile would never return to the
-        # branch of the network.
+        # branch of the network. Our own blocks also show how long the split lasts: the penalty
+        # for the blocks of the peers decreases with this time.
         if ($new_best->height < $OWN_BRANCH_HEIGHT) {
             my $peer_height = $OWN_BRANCH_HEIGHT - 1 < $HEIGHT ? $OWN_BRANCH_HEIGHT - 1 : $HEIGHT;
             # the block is stored if it is not in memory already
             my $peer_block = $best_block[$peer_height] // $class->find(height => $peer_height) // $best_block[$HEIGHT];
-            if ($best_block[$HEIGHT]->weight + $peer_block->reorg_penalty($new_best->prev_block) >= $self->weight) {
+            if ($best_block[$HEIGHT]->weight + $peer_block->reorg_penalty($new_best->prev_block, $best_block[$HEIGHT]) >= $self->weight) {
                 Debugf("Alternate branch has weight %Lu more than current %Lu but prevent switching because of reorg penalty for %u levels", $self->weight, $best_block[$HEIGHT]->weight, $peer_height - $new_best->height + 1);
                 return 0;
             }

@@ -117,9 +117,36 @@ is(best(), "h40", "our blocks on the branch of the peer");
 chain(\&peer_block, "i", "g24", 25, 42);
 ok($weight{i42} > $weight{h40}, "the branch from below the blocks of the peer is heavier");
 is(best(), "h40", "the branch which replaces 8 blocks of the peer is penalized");
-is($penalty, 31 * 800, "the penalty is for the blocks of the peer only");
-# It would be 23.8 * 1600 for the whole branch: 16 blocks are penalized 24.8 times
+# 16 blocks of the split are 1600 timeslots, 1500 without FORCE_BLOCKS: the penalty decreases with this time
+my $split_coef = 960 / sqrt(1500);
+is(int($penalty), int(($split_coef - 1) * 800), "the penalty is for the blocks of the peer only, by the time of the split");
+# It would be for the weight 1600 for the whole branch
 peer_block(25, "j25", "g24", 30_000);
 is(best(), "j25", "the branch which outweighs the penalty for the blocks of the peer is the best one");
+
+# The same blocks of the peer are penalized less and less while we go on alone,
+# and the branch of the network with the same lead replaces our one at last
+chain(\&peer_block, "k", "j25", 26, 33);
+is(best(), "k33", "8 blocks of the peer after the fork");
+chain(\&own_block, "l", "k33", 34, 35);
+peer_block(26, "m26", "j25", 1000 + 10_000);
+is(best(), "l35", "the branch of the network does not outweigh the penalty at the start of the split");
+my $start_penalty = $penalty;
+chain(\&own_block, "l", "l35", 36, 85);
+# own blocks added 5000 to our weight, so the lead is the same 10000
+peer_block(26, "n26", "j25", 6000 + 10_000);
+ok($penalty < $start_penalty, "the penalty decreased with the time of the split");
+is(best(), "n26", "the same lead outweighs the penalty after a long split");
+
+# Own blocks do not increase the penalty of a short part of the peer: the multiplier grows for the first 248 timeslots
+{
+    my ($start, $last, $tip) = map {
+        QBitcoin::Block->new(
+            time => GENESIS_TIME + $_->[0] * BLOCK_INTERVAL, height => $_->[1], weight => $_->[2], upgraded => 0, hash => "t$_->[1]",
+        )
+    } [ 0, 100, 1000 ], [ FORCE_BLOCKS + 80, 110, 2000 ], [ FORCE_BLOCKS + 400, 120, 3000 ];
+    is($last->reorg_penalty($start), 10 * 1000, "penalty for a short part of the peer");
+    is($last->reorg_penalty($start, $tip), 10 * 1000, "our own blocks do not increase the penalty");
+}
 
 done_testing();

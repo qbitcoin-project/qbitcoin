@@ -276,13 +276,26 @@ sub static_reward {
     return $static_reward;
 }
 
-sub reorg_penalty {
-    my $self = shift;
-    my ($branch_start) = @_;
+# Multiplier of the branch weight needed to revert a branch of this length (in timeslots)
+sub reorg_coef {
+    my ($reorg_blocks) = @_;
 
     # It's not consensus rule, so we're able to use floating point arithmetic here
     # It should be overweight twice for revert last 16 blocks, 4 times for 32 blocks, 8 times for 64 blocks, 16 times for 128 blocks, 32 times for 256 blocks
     # But then decrease for prevent split-brain: 32 times for 900; 16 times for 3600; 8 times for 14400 blocks (~1 day), 4 times for 57600 blocks, 2 times for 230400 blocks, and no penalty for 921600 blocks (~3 months)
+    return $reorg_blocks < 248    ? $reorg_blocks / 8 + 1
+         : $reorg_blocks < 900    ? 32
+         : $reorg_blocks < 921600 ? 960 / sqrt($reorg_blocks)
+         : 1;
+}
+
+# Penalty for revert of the blocks after $branch_start up to $self.
+# $best_block is the last block of our branch if it is above $self, i.e. if there are our own blocks
+# after $self. They are not protected, but the time of the split is counted up to $best_block:
+# the longer the split lasts, the less the penalty is. They never increase the penalty.
+sub reorg_penalty {
+    my $self = shift;
+    my ($branch_start, $best_block) = @_;
 
     if (!$branch_start) {
         Warningf("No reorg penalty for change genesis block");
@@ -296,18 +309,13 @@ sub reorg_penalty {
     my $coinbase_weight = $upgraded * COINBASE_WEIGHT_TIME / BLOCK_INTERVAL;
     my $stake_weight = $self->weight - $branch_start->weight - $coinbase_weight;
     return 0 if $stake_weight <= 0;
-    my $coef;
-    if ($reorg_blocks < 248) {
-        $coef = $reorg_blocks / 8 + 1;
-    }
-    elsif ($reorg_blocks < 900) {
-        $coef = 32;
-    }
-    elsif ($reorg_blocks < 921600) {
-        $coef = 960 / sqrt($reorg_blocks);
-    }
-    else {
-        $coef = 1;
+    my $coef = reorg_coef($reorg_blocks);
+    if ($best_block) {
+        my $split_blocks = (timeslot($best_block->time) - timeslot($branch_start->time)) / BLOCK_INTERVAL - FORCE_BLOCKS;
+        if ($split_blocks > $reorg_blocks) {
+            my $split_coef = reorg_coef($split_blocks);
+            $coef = $split_coef if $split_coef < $coef;
+        }
     }
     Debugf("Reorg penalty for block %s height %u (%u reorg blocks, %u seconds): %.2f%%, %.0f",
         $self->hash_str, $self->height, $self->height - $branch_start->height,
