@@ -40,7 +40,8 @@ sub make_block {
 
 sub send_block {
     my $block = make_block(@_);
-    my $block_data = $block->serialize;
+    # With the stake transaction of the block if the peer of the test has FEATURE_BLOCK_STAKE
+    my $block_data = $connection->protocol->block_data($block);
     block_hash($block->hash);
     $connection->protocol->command("block");
     $connection->protocol->cmd_block($block_data) == 0

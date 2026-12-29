@@ -43,6 +43,7 @@ use constant ATTR => qw(
     next_block
     received_from
     rcvd
+    attached_stake
 );
 
 mk_accessors(keys %{&FIELDS});
@@ -213,6 +214,20 @@ sub free_tx {
             $tx->del_from_block($self);
         }
     }
+}
+
+# The stake transaction of the block, undef if the block has none: it is the first transaction.
+# For a block which is not in memory only this transaction is loaded
+sub stake_tx {
+    my $self = shift;
+    my $tx;
+    if ($self->{transactions}) {
+        $tx = $self->{transactions}->[0];
+    }
+    elsif (defined(my $tx_hash = $self->tx_hashes->[0])) {
+        $tx = QBitcoin::Transaction->get_by_hash($tx_hash);
+    }
+    return $tx && $tx->is_stake ? $tx : undef;
 }
 
 # Data signed by the block's stake transaction. To keep slashing evidence small we

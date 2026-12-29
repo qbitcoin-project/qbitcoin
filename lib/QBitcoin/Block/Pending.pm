@@ -149,6 +149,10 @@ sub process_pending {
             my $pending_block = $PENDING_BLOCK{$hash};
             $pending_block->prev_block($block);
             $pending_block->add_as_descendant();
+            if ($pending_block->take_stake() != 0) {
+                $pending_block->drop_pending();
+                next;
+            }
             if ($pending_block->pending_tx) {
                 my $asked = $pending_block->{pending_tx_requested};
                 if (!$asked || !$asked->connection) {
@@ -275,13 +279,64 @@ sub recv_pending_tx {
     return $failed ? -1 : $received;
 }
 
+# The stake transaction which came with the block (see QBitcoin::Protocol::deserialize_block) is for this
+# block only, as a stake transaction delivered for a block is (see stake_delivered). It is taken when the
+# ancestor of the block is received: its inputs are confirmed in the branch of the block, so all of them
+# are known then, and the block is incorrect if one is not.
+# Returns 0 if the block has the transaction or came without one, -1 if the block is incorrect:
+# its sender is punished as for any incorrect block (see receive)
+sub take_stake {
+    my $self = shift;
+    my $stake = delete $self->{attached_stake}
+        or return 0;
+    if (my $known = QBitcoin::Transaction->get_by_hash($stake->hash)) {
+        # It is the stake transaction of another block as well
+        $known->add_to_cache() unless $known->is_cached;
+        $stake = $known;
+    }
+    elsif (my $err = _receive_stake($stake, $self)) {
+        Warningf("Incorrect stake transaction %s of block %s from %s: %s", $stake->hash_str, $self->hash_str,
+            $self->received_from ? $self->received_from->peer->id : "me", $err);
+        $self->received_from->abort("invalid_block") if $self->received_from && $self->received_from->connection;
+        return -1;
+    }
+    $self->add_tx($stake);
+    return 0;
+}
+
+# Receive the stake transaction which came with the $block as a transaction received from the peer is.
+# Returns the error, an empty string if there is none
+sub _receive_stake {
+    my ($stake, $block) = @_;
+    # The same transaction delivered for another block (see stake_delivered) still waits for its inputs
+    QBitcoin::Transaction->has_pending($stake->hash)
+        and return "unknown input";
+    # The transaction has no sender yet, so its unknown inputs are not requested
+    $stake->load_txo()
+        or return "incorrect input";
+    if ($stake->is_pending) {
+        $stake->drop();
+        return "unknown input";
+    }
+    $stake->received_from = $block->received_from;
+    $stake->rcvd = $block->rcvd;
+    $stake->receive() == 0
+        or return "incorrect transaction";
+    return "";
+}
+
 sub load_transactions {
     my $self = shift;
     if (!$self->pending_tx) {
+        # The stake transaction which came with the block is not looked for: it is either taken already
+        # or will be when the ancestor of the block is received (see take_stake)
+        my $stake_hash = $self->attached_stake ? $self->attached_stake->hash : undef;
         # One database query for the transactions which are not in the memory, not one for each:
         # nothing is known about the block yet but that its list fits its header
         my $tx_types = QBitcoin::Transaction->types_by_hash(@{$self->tx_hashes});
         foreach my $tx_hash (@{$self->tx_hashes}) {
+            next if $self->{tx_by_hash} && $self->{tx_by_hash}->{$tx_hash};
+            next if defined($stake_hash) && $tx_hash eq $stake_hash;
             # A known stake transaction is not taken from the cache or the database,
             # the block waits for its own delivery of the transaction (see stake_delivered)
             my $tx_type = $tx_types->{$tx_hash};

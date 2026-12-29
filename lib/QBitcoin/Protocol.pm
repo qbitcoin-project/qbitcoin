@@ -16,9 +16,11 @@ use strict;
 # << verack <options>
 # >> ihave <time> <weight> <hash>
 # << sendblock <hash>
-# >> block <size>
-# >> ...
-# >> end
+# >> block <block>
+#    block: time:4 weight:8 prev_hash:32 merkle_root:32 origin:16 count:2 <tx hash:32> ...
+#    If both nodes have FEATURE_BLOCK_STAKE in the features of "version", the stake transaction of the block
+#    goes after each block of "block" and "blocks": <size:varint> <transaction>, the size is 0 if the first
+#    transaction of the block is not a stake. A node without the feature requests it by "sendtx" as any other
 
 # First "ihave" with the best existing time/weight send directly after connection from both sides
 
@@ -69,17 +71,25 @@ use Role::Tiny::With;
 with 'QBitcoin::Protocol::BTC' if UPGRADE_POW;
 
 use constant {
+    FEATURE_BLOCK_STAKE => 0x1, # the stake transaction of a block is sent with the block
+};
+
+use constant {
     MAGIC             => "QBTC",
     MAGIC_TESTNET     => "QBTT",
     PROTOCOL_VERSION  => 1,
-    PROTOCOL_FEATURES => 0,
+    PROTOCOL_FEATURES => FEATURE_BLOCK_STAKE,
 };
 
 use constant {
     REJECT_INVALID => 1,
 };
 
-mk_accessors(qw(has_weight best_block_hash reject_with_peers protocol_version remote_nonce));
+# The blocks of a "blocks" message: the message fits the read buffer of the peer (see Protocol::Common::receive)
+# whatever the size of the blocks is; a block alone always fits it
+use constant BLOCKS_MESSAGE_ROOM => READ_BUFFER_SIZE - 24 - 1;
+
+mk_accessors(qw(has_weight best_block_hash reject_with_peers protocol_version protocol_features remote_nonce));
 mk_accessors(qw(addr_requested)); # our "getaddr" is sent, and its answer ("addr") has not come yet
 
 sub type_id() { PROTOCOL_QBITCOIN }
@@ -190,6 +200,7 @@ sub cmd_version {
     $self->send_message("verack", "");
     $self->greeted = 1;
     $self->protocol_version = $protocol_version;
+    $self->protocol_features = $protocol_features;
     if ($self->connection->direction == DIR_OUT) {
         # We reached this peer ourselves, but the handshake is complete only when the peer accepts
         # our "version" with "verack" (see cmd_verack): it may still answer "reject".
@@ -374,6 +385,24 @@ sub abort {
     $self->peer->decrease_reputation;
 }
 
+# Does the peer send and expect the stake transaction of a block with the block?
+sub block_stake {
+    my $self = shift;
+    return ($self->protocol_features // 0) & FEATURE_BLOCK_STAKE;
+}
+
+# A block as it is sent to the peer, see "block" in the list of the commands
+sub block_data {
+    my $self = shift;
+    my ($block) = @_;
+    my $data = $block->serialize;
+    if ($self->block_stake) {
+        my $stake = $block->stake_tx;
+        $data .= varstr($stake ? $stake->serialize : "");
+    }
+    return $data;
+}
+
 sub announce_block {
     my $self = shift;
     my ($block) = @_;
@@ -423,6 +452,33 @@ sub cmd_ihavetx {
     return 0;
 }
 
+# A block as the peer sends it, see "block" in the list of the commands.
+# The stake transaction which came with a block is the first transaction of its list. Any other list with the
+# merkle root of the header is made of inner nodes of the merkle tree of the block (see check_block_header),
+# and its first hash is the hash of two hashes, not of the transaction: the list of a block which came with
+# its stake transaction is the list of the block.
+# The transaction is only parsed here, see QBitcoin::Block::take_stake
+sub deserialize_block {
+    my $self = shift;
+    my ($data) = @_;
+    my $block = QBitcoin::Block->deserialize($data)
+        or return undef;
+    if ($self->block_stake) {
+        my $size = $data->get_varint() // return undef;
+        if ($size) {
+            $size <= $data->length
+                or return undef;
+            my $start_index = $data->index;
+            my $stake = QBitcoin::Transaction->deserialize($data)
+                or return undef;
+            $data->index - $start_index == $size && $stake->is_stake && $stake->hash eq ($block->tx_hashes->[0] // "")
+                or return undef;
+            $block->attached_stake = $stake;
+        }
+    }
+    return $block;
+}
+
 # A block is checked by its header and its list of transaction hashes as soon as it is parsed,
 # before anything is stored, looked up or requested for it (see QBitcoin::Block::validate_header)
 sub check_block_header {
@@ -443,17 +499,28 @@ sub check_block_header {
 # which wait for it are left (they are linked by its hash), and the received block is
 # processed as a new one. Otherwise a copy of an honest header with such a list, sent first,
 # would keep the honest block and all its descendants from being received.
+# A block which came with its stake transaction takes the place of the pending one which waits for
+# this transaction: the pending block has the same list and would get the transaction by a request.
 # Returns true if the received block takes the place.
 sub replace_pending {
     my $self = shift;
     my ($block) = @_;
     my $pending = QBitcoin::Block->pending_block($block->hash)
         or return 1;
-    @{$block->tx_hashes} > @{$pending->tx_hashes}
-        or return 0;
-    Infof("Block %s from peer %s has %u transactions, replace the pending one with %u from peer %s",
-        $block->hash_str, $self->peer->id, scalar(@{$block->tx_hashes}), scalar(@{$pending->tx_hashes}),
-        $pending->received_from ? $pending->received_from->peer->id : "unknown");
+    my $stake = $block->attached_stake;
+    if (@{$block->tx_hashes} > @{$pending->tx_hashes}) {
+        Infof("Block %s from peer %s has %u transactions, replace the pending one with %u from peer %s",
+            $block->hash_str, $self->peer->id, scalar(@{$block->tx_hashes}), scalar(@{$pending->tx_hashes}),
+            $pending->received_from ? $pending->received_from->peer->id : "unknown");
+    }
+    elsif ($stake && grep { $_ eq $stake->hash } $pending->pending_tx) {
+        Infof("Block %s from peer %s came with its stake transaction, replace the pending one from peer %s",
+            $block->hash_str, $self->peer->id,
+            $pending->received_from ? $pending->received_from->peer->id : "unknown");
+    }
+    else {
+        return 0;
+    }
     $pending->forget_pending();
     return 1;
 }
@@ -462,7 +529,7 @@ sub cmd_block {
     my $self = shift;
     my ($block_data) = @_;
     my $data = Bitcoin::Serialized->new($block_data);
-    my $block = QBitcoin::Block->deserialize($data);
+    my $block = $self->deserialize_block($data);
     if (!$block || $data->length) {
         Warningf("Bad block data length %u from peer %s", length($block_data), $self->peer->id);
         $self->abort("bad_block_data");
@@ -542,6 +609,11 @@ sub cmd_block {
         }
     }
 
+    # The ancestor of the block is known: the stake transaction which came with the block is taken
+    if ($block->take_stake() != 0) {
+        $block->drop_pending();
+        return -1;
+    }
     $block->load_transactions();
     if ($block->pending_tx) {
         $block->add_as_descendant();
@@ -584,7 +656,7 @@ sub cmd_blocks {
     my $tx_requested; # the transactions of some blocks of the batch are requested from the peer
     foreach my $num (1 .. $num_blocks) {
         my $prev_block = $block;
-        $block = QBitcoin::Block->deserialize($data);
+        $block = $self->deserialize_block($data);
         if (!$block) {
             Warningf("Bad blocks data length from peer %s", $self->peer->id);
             $self->abort("bad_block_data");
@@ -653,6 +725,11 @@ sub cmd_blocks {
             }
         }
 
+        # The ancestor of the block is known: the stake transaction which came with the block is taken
+        if ($block->take_stake() != 0) {
+            $block->drop_pending();
+            return -1;
+        }
         $block->load_transactions();
         if ($block->pending_tx) {
             $self->request_tx($block->pending_tx);
@@ -1030,6 +1107,7 @@ sub cmd_getblks {
     }
     my $sent = 0;
     my $response = "";
+    my $full; # the message has no room for the next block
     if ($height < $min_incore_height) {
         # No matched blocks in memory pool, search by database
         my $block;
@@ -1072,12 +1150,12 @@ sub cmd_getblks {
             if (@blocks == 1) {
                 Debugf("No block for any locator found, send block height %u to %s",
                     $blocks[0]->height, $self->peer->id);
-                $self->send_message("block", $blocks[0]->serialize);
+                $self->send_message("block", $self->block_data($blocks[0]));
             }
             elsif (@blocks) {
                 Debugf("No block for any locator found, send blocks height %u .. %u to %s",
                     $blocks[0]->height, $blocks[-1]->height, $self->peer->id);
-                $self->send_message("blocks", pack("C", scalar(@blocks)) . join('', map { $_->serialize } @blocks));
+                $self->send_message("blocks", pack("C", scalar(@blocks)) . join('', map { $self->block_data($_) } @blocks));
             }
             else {
                 Warningf("I have no block with height %d requested by peer %s", $height, $self->peer->id);
@@ -1085,24 +1163,33 @@ sub cmd_getblks {
             return 0;
         }
         foreach my $block (QBitcoin::Block->find(height => { '>' => $height }, -sortby => 'height ASC', -limit => BLOCKS_IN_BATCH)) {
-            $response .= $block->serialize;
+            my $block_data = $self->block_data($block);
+            if ($sent && length($response) + length($block_data) > BLOCKS_MESSAGE_ROOM) {
+                $full = 1;
+                last;
+            }
+            $response .= $block_data;
             $height = $block->height;
             $sent++;
         }
     }
-    while ($height++ < $blockchain_height && $sent < BLOCKS_IN_BATCH) {
-        my $block = QBitcoin::Block->best_block($height);
-        if ($block) {
-            $response .= $block->serialize;
-            $sent++;
-        }
-        else {
-            Warningf("Can't find best block height %u", $height--);
+    while (!$full && $height < $blockchain_height && $sent < BLOCKS_IN_BATCH) {
+        my $block = QBitcoin::Block->best_block($height + 1);
+        if (!$block) {
+            Warningf("Can't find best block height %u", $height + 1);
             last;
         }
+        my $block_data = $self->block_data($block);
+        if ($sent && length($response) + length($block_data) > BLOCKS_MESSAGE_ROOM) {
+            $full = 1;
+            last;
+        }
+        $response .= $block_data;
+        $height++;
+        $sent++;
     }
     if ($sent) {
-        Infof("Send blocks height %u .. %u to %s", $height-$sent, $height-1, $self->peer->id);
+        Infof("Send blocks height %u .. %u to %s", $height-$sent+1, $height, $self->peer->id);
         $self->send_message("blocks", pack("C", $sent) . $response);
         $self->connection->obj_sent += $sent;
     }
@@ -1165,7 +1252,7 @@ sub cmd_sendblock {
         }
     }
     if ($block) {
-        $self->send_message("block", $block->serialize);
+        $self->send_message("block", $self->block_data($block));
         $self->connection->obj_sent++;
     }
     else {
