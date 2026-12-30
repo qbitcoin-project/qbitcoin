@@ -87,14 +87,32 @@ sub check_request {
     return undef;
 }
 
+# The unescaped segments of the request path, an empty list if the path is not accepted.
+# A proxy before us may give access to a part of the API by the path and send us the path
+# as its client has written it. So a path which may be understood in more than one way is
+# refused, not interpreted: the proxy could have let through another one
+sub request_path {
+    my ($http_request) = @_;
+    my $uri = $http_request->uri;
+    # Not all we get as uri has a path
+    $uri && $uri->can("path_segments")
+        or return ();
+    # "//api/wallet" is the path "/wallet" on the host "api" for URI
+    return () if defined($uri->authority) && !defined($uri->scheme);
+    # URI separates parameters of a segment: "wallet;any" is equal to "wallet" there
+    $uri->path =~ m{^/} && $uri->path !~ m{//|;}
+        or return ();
+    my (undef, @path) = $uri->path_segments;
+    return () if grep { $_ eq "." || $_ eq ".." || m{/} } @path;
+    return @path;
+}
+
 sub process_request {
     my $self = shift;
     my ($http_request) = @_;
 
-    my @path = $http_request->uri->path_segments
+    my @path = request_path($http_request)
         or return $self->http_response(404, "Unknown request");
-    shift @path if @path && $path[0] eq "";
-    return $self->http_response(404, "Unknown request") unless @path;
     DEBUG_REST && Debugf("REST request: /%s", join("/", @path));
     if ($path[0] eq "api") {
         $self->cors(1);
@@ -323,9 +341,13 @@ sub process_request {
         shift @path; # remove "admin"
         return $self->http_response(404, "Unknown request") unless @path;
         if ($path[0] eq "status") {
+            @path == 1
+                or return $self->http_response(404, "Unknown request");
             return $self->http_ok({ %{node_status()}, wallet => wallet_status() });
         }
         elsif ($path[0] eq "peers") {
+            @path == 1
+                or return $self->http_response(404, "Unknown request");
             return $self->http_ok(peer_info());
         }
         elsif ($path[0] eq "password") {
@@ -352,6 +374,8 @@ sub process_request {
         shift @path; # remove "wallet"
         return $self->http_response(404, "Unknown request") unless @path;
         if ($path[0] eq "my_addresses") {
+            @path == 1
+                or return $self->http_response(404, "Unknown request");
             return $self->http_ok([
                 map {
                     my $delegated = $_->is_delegation
@@ -482,6 +506,8 @@ sub process_request {
             return $self->http_response(404, "Unknown request");
         }
         elsif ($path[0] eq "staking_keys") {
+            @path == 1
+                or return $self->http_response(404, "Unknown request");
             my %delegations;
             $delegations{$_->staking_key_id}++ foreach QBitcoin::Delegation->list;
             return $self->http_ok([
@@ -498,6 +524,8 @@ sub process_request {
             return $self->new_staking_key();
         }
         elsif ($path[0] eq "delegations") {
+            @path == 1
+                or return $self->http_response(404, "Unknown request");
             return $self->http_ok([
                 map +{
                     address            => $_->address,
@@ -525,7 +553,7 @@ sub process_request {
         elsif ($path[0] eq "transaction") {
             $http_request->method eq "POST"
                 or return $self->http_response(404, "Unknown request");
-            @path >= 2 or return $self->http_response(404, "Unknown request");
+            @path == 2 or return $self->http_response(404, "Unknown request");
             if ($path[1] eq "create") {
                 return $self->wallet_tx_create($http_request);
             }
@@ -1194,9 +1222,8 @@ sub request_password {
     my ($http_request) = @_;
     QBitcoin::Password->is_set
         or return undef;
-    my @path = $http_request->uri->path_segments;
-    shift @path if @path && $path[0] eq "";
-    @path && ($path[0] eq "admin" || $path[0] eq "wallet")
+    my ($part) = request_path($http_request);
+    defined($part) && ($part eq "admin" || $part eq "wallet")
         or return undef;
     my $auth = $http_request->header('Authorization');
     defined($auth) && $auth =~ /^\s*Basic\s+(\S+)/i
