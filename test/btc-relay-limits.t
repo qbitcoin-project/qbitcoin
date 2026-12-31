@@ -251,6 +251,40 @@ subtest "headers from a btc node" => sub {
     push @$best_hash, @$next_hash;
 };
 
+# The locators of a headers request. It is parsed strictly, as a bitcoin node does: the version, the number
+# of the locators, the locators and the stop hash which is not counted; a request with another length is ignored there
+sub request_locators {
+    my ($command, @sent) = @_;
+    my ($request) = grep { $_->[0] eq $command } @sent
+        or return "no request";
+    my $data = Bitcoin::Serialized->new($request->[1]);
+    $data->get(4);
+    my $count = $data->get_varint();
+    $data->length == 32 * ($count + 1)
+        or return "$count locators and the stop hash in " . $data->length . " bytes";
+    my @locators = map { $data->get(32) } 1 .. $count;
+    $data->get(32) eq ZERO_HASH
+        or return "incorrect stop hash";
+    return [ map { unpack("H*", $_) } @locators ];
+}
+
+subtest "request after a full message of known headers" => sub {
+    foreach my $case ([ $qbt, "btcheaders", "btcgethdrs", "" ], [ $btc, "headers", "getheaders", "\x00" ]) {
+        my ($connection, $command, $request, $tx_num) = @$case;
+        my $count = $connection->protocol->MAX_BTC_HEADERS;
+        my $known = varint($count) . ($best->[1] . $tx_num) x ($count - 1);
+
+        my ($res, @sent) = call($connection, $command, $known . $side->[0] . $tx_num);
+        is($res, 0, "$command: the last header is out of the best branch");
+        is_deeply(request_locators($request, @sent), [ map { unpack("H*", $_) } $side_hash->[0], $best_hash->[0] ],
+            "$request with this header and its previous one");
+
+        ($res, @sent) = call($connection, $command, $known . $best->[1] . $tx_num);
+        is($res, 0, "$command: the last header is in the best branch");
+        is_deeply(request_locators($request, @sent), [ unpack("H*", $best_hash->[1]) ], "$request with this header");
+    }
+};
+
 subtest "inv from a btc node" => sub {
     my $count = Bitcoin::Protocol::MAX_INV_SIZE() + 1;
     my ($res, @sent) = call($btc, "inv", varint($count) . pack("Va32", MSG_TX, $unknown[0]) x $count);

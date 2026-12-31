@@ -263,7 +263,7 @@ sub cmd_btcheaders {
             my @hashes = ($known_block->hash);
             push @hashes, $known_block->prev_hash if $known_block->prev_hash ne ZERO_HASH;
             $self->send_message("btcgethdrs", pack("V", PROTOCOL_VERSION) .
-                varint(scalar(@hashes) + 1) . join("", @hashes) . ZERO_HASH);
+                varint(scalar(@hashes)) . join("", @hashes) . ZERO_HASH);
         }
     }
     elsif ($self->have_block0) {
