@@ -1,5 +1,33 @@
 # Changes
 
+## 0.6.5 (2026-12-31)
+
+- A btc reorg drops the unconfirmed upgrades of the reverted btc blocks and counts their confirmation time anew
+- A block has no reward when its transactions pay no fee and its slot is not a forced one
+- Check a received block by its header and its list of transaction hashes before anything is stored for it
+- Request a pending block and its transactions from each peer which announces it
+- Each peer has its own room in the pool of pending blocks, look up the transactions of a block by one query
+- An incorrect pending block is an error of the peer which sent the block
+- Check the bits and the time of a btc header by the rules of its blockchain
+- Checkpoints for the btc blockchain
+- Request the transactions of a block in the order of the block
+- Do not request the inputs of a transaction received in the syncing state
+- Process the commands of a connection by time slices, receive_time_slice in the config
+- The reorg penalty decreases with the time of the split
+- Send the stake transaction with its block, cut a batch of blocks by size
+- Check the stake transaction which came with a block before the other transactions are requested
+- Refuse an ambiguous REST path and extra path segments in /wallet and /admin
+- nginx of the docker image sends the normalized path to the node
+- Do not check min_fee below the last checkpoint
+- Do not count the stop hash as a locator in the request of btc headers
+- Minor code tidying
+- Create the SQLite function data2int64 on each database connection
+- Refuse a REST request of a method other than GET and POST
+- Test of a block of two burn, downgrade or upgrade stop transactions
+- The transaction below min_fee of its block is limited by MAX_EMPTY_TX_SIZE
+- Calculate min_fee by the norm of the block size, with a surge rate above the norm
+- Migrate database, add `norm` column to `block` table and drop `min_fee`
+
 ## 0.6.4 (2026-12-27)
 
 - Recipient of a btc upgrade in OP_RETURN is 20 or 32 bytes
