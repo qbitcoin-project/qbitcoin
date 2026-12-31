@@ -69,7 +69,6 @@ sub validate {
             $block->upgrade_stopped  = 0;
             $block->reward_fund = 0;
             $block->size = sum0(map { $_->size } @{$block->transactions});
-            $block->min_fee = 0;
             $block->norm = MIN_NORM;
             if (GENESIS_HASH) {
                 $block->hash eq GENESIS_HASH
@@ -265,7 +264,6 @@ sub validate {
     my $static_reward = $block_reward ? (ref $block)->static_reward($block->prev_block, $block->time) : 0;
     $block->reward_fund = $block->prev_block ? $block->prev_block->reward_fund + $fee + $static_reward - $block_reward : 0;
     $block->size = $block_size;
-    $block->min_fee = $min_fee;
     $block->norm = block_norm($block->prev_block, $fee_size);
     return "";
 }

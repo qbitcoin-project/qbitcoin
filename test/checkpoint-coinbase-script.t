@@ -114,7 +114,7 @@ my $block_module = Test::MockModule->new("QBitcoin::Block");
 $block_module->mock("max_checkpoint_height", sub { 1 });
 QBitcoin::Block->QBitcoin::ORM::create({
     height => 1, time => GENESIS_TIME + BLOCK_INTERVAL * FORCE_BLOCKS, hash => "\x01" x 32,
-    size => 0, weight => 1, upgraded => 0, reward_fund => 0, min_fee => 0,
+    size => 0, weight => 1, upgraded => 0, reward_fund => 0,
     prev_hash => ZERO_HASH, merkle_root => ZERO_HASH,
 });
 $lenient->block_height = 1;

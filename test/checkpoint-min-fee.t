@@ -22,7 +22,7 @@ use QBitcoin::Const;
 use QBitcoin::Config;
 use QBitcoin::BlockchainParams;
 use QBitcoin::ProtocolState qw(blockchain_synced skip_scripts);
-use QBitcoin::MinFee qw(MIN_FEE);
+use QBitcoin::MinFee qw(min_fee MIN_FEE);
 use QBitcoin::Block;
 use QBitcoin::Transaction;
 
@@ -90,8 +90,8 @@ sub next_block {
 {
     my @cheap = map { send_tx(CHEAP_FEE, shift @coins) } 1 .. 3;
     my @free = map { send_tx(0, shift @coins) } 1 .. 2;
+    cmp_ok(int(CHEAP_FEE * 1024 / TX_SIZE), '<', min_fee($best_block, 5 * TX_SIZE), "Cheap transactions are below min_fee of the block of them");
     ok(next_block(@cheap, @free), "The block of cheap and free transactions is accepted below the checkpoint");
-    cmp_ok($best_block->min_fee, '>=', MIN_FEE, "...min_fee of the block is counted, and they are below it");
 }
 
 # The checkpoint block and the full validation after it

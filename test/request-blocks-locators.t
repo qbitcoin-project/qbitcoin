@@ -39,7 +39,6 @@ foreach my $height (0 .. $top) {
         weight      => $height,
         upgraded    => 0,
         reward_fund => 0,
-        min_fee     => 0,
     )->replace();
 }
 

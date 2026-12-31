@@ -36,7 +36,6 @@ use constant FIELDS => {
     downgraded  => NUMERIC,
     downgrade_pinned => NUMERIC, # cumulative qbtc value pinned by downgrade txs (for reorg-penalty weight accounting)
     reward_fund => NUMERIC,
-    min_fee     => NUMERIC,
     norm        => NUMERIC,
     prev_hash   => BINARY,
     merkle_root => BINARY,

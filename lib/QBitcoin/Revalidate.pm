@@ -42,7 +42,6 @@ sub revalidate {
             my $upgrade_stopped = $block->upgrade_stopped // 0;
             my $reward_fund = $block->reward_fund;
             my $size = $block->size;
-            my $min_fee = $block->min_fee;
             my $norm = $block->norm;
             my $checkpointed = $block->height <= max_checkpoint_height();
             skip_scripts($checkpointed ? 1 : 0);
@@ -76,7 +75,6 @@ sub revalidate {
                      ($block->upgrade_stopped // 0) != $upgrade_stopped ||
                      $block->reward_fund != $reward_fund ||
                      $block->size != $size ||
-                     $block->min_fee != $min_fee ||
                      $block->norm != $norm) {
                     $bad_height = $block->height;
                 }
