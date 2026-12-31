@@ -76,7 +76,15 @@ sub request_is_read_only {
 sub check_request {
     my $self = shift;
     my ($http_request) = @_;
-    if ($http_request->method eq "POST") {
+    my $method = $http_request->method;
+    if ($method ne "GET" && $method ne "POST") {
+        # There are no such requests here. And only a GET is read-only for us, see
+        # request_is_read_only(): any other request is processed in the main process
+        # as one which changes something, whatever it reads and however long
+        DEBUG_REST && Infof("REST request with unsupported method: %s", $method);
+        return $self->http_response(405, "Method Not Allowed", undef, Allow => "GET, POST");
+    }
+    if ($method eq "POST") {
         # Required with an empty body too: this content type is what a page of another
         # site cannot send without our permission, and some requests need no body
         if (lc($http_request->headers->content_type // "") ne "application/json") {
@@ -747,11 +755,12 @@ sub http_ok {
 
 sub http_response {
     my $self = shift;
-    my ($code, $message, $body) = @_;
+    my ($code, $message, $body, @headers) = @_;
     $body //= "";
     my $headers = HTTP::Headers->new(
         Content_Type   => "text/plain",
         Content_Length => length($body),
+        @headers,
     );
     $headers->header(Access_Control_Allow_Origin => "*") if $self->cors;
     my $response = HTTP::Response->new($code, $message, $headers, $body);
