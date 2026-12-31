@@ -139,7 +139,8 @@ sub validate {
             $fee += $transaction->fee;
             my $tx_fee_per_kb = int($transaction->fee * 1024 / $transaction->size);
             if ($tx_fee_per_kb < $min_fee || $transaction->fee == 0) {
-                if (++$low_fee_tx > MAX_EMPTY_TX_IN_BLOCK) {
+                # Not below the last checkpoint: the rule of min_fee may have changed since those blocks
+                if (++$low_fee_tx > MAX_EMPTY_TX_IN_BLOCK && !skip_scripts()) {
                     return "Too many low-fee transactions";
                 }
             }
