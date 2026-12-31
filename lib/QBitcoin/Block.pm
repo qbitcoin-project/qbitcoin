@@ -277,6 +277,9 @@ sub block_reward {
     return $class->reward($prev_block, $fee, $time);
 }
 
+# The time the halving epochs of the static reward are counted from
+sub halving_start { GENESIS_TIME }
+
 sub static_reward {
     my $class = shift;
     my ($prev_block, $time) = @_;
@@ -284,7 +287,7 @@ sub static_reward {
     if ($prev_block) {
         my $timeslot = timeslot($time);
         if (!UPGRADE_POW || $prev_block->upgraded >= UPGRADE_MAX_VALUE || Bitcoin::Block->upgrade_stopped($timeslot)) {
-            $static_reward = int(STATIC_REWARD / 2**int(($timeslot - GENESIS_TIME) / BLOCK_INTERVAL / REWARD_HALVING));
+            $static_reward = int(STATIC_REWARD / 2**int(($timeslot - $class->halving_start) / BLOCK_INTERVAL / REWARD_HALVING));
             $static_reward *= ($timeslot - timeslot($prev_block->time)) / BLOCK_INTERVAL;
         }
     }
