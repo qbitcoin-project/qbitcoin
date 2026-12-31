@@ -100,7 +100,6 @@ sub validate {
     my $min_block_fee;
     my $was_standard;
     my $was_slashing;
-    my $can_consume = 1; # Can validator consume transaction fee? No if stake transaction has no inputs
     for (my $num = 0; $num < @{$block->transactions}; $num++) {
         my $transaction = $block->transactions->[$num];
         if ($transaction->is_stake && $num > 0) { # Check this before valid_for_block() which calls check_input_script()
@@ -169,15 +168,9 @@ sub validate {
         else {
             return "Transaction " . $transaction->hash_str . " is not a coinbase, stake or standard transaction";
         }
-        if (!@{$transaction->in} && !$transaction->coins_created) {
-            if ($num > 0) {
-                return "Transaction " . $transaction->hash_str . " has no inputs";
-            }
-            # Stake transaction without inputs allowed only if the block has no (non-coinbase) transactions with positive fee
-            $can_consume = 0;
-        }
-        elsif (!$can_consume && $transaction->fee > 0 && !$transaction->coins_created) {
-            return "Transaction " . $transaction->hash_str . " has fee but block validator can't consume it";
+        # The coins of the genesis block come from nowhere, any other stake must spend some
+        if (!@{$transaction->in} && !$transaction->coins_created && ($num > 0 || $block->prev_block)) {
+            return "Transaction " . $transaction->hash_str . " has no inputs";
         }
     }
     # After UPGRADE_FINISHED we can have no btc blocks and do not know when the upgrade was stopped,

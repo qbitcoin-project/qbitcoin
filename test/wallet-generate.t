@@ -48,6 +48,7 @@ my $myaddr = QBitcoin::MyAddress->create({
 QBitcoin::Coins->init();
 
 my $time = GENESIS_TIME;
+my $coin = send_tx(0); # goes to the genesis block, for the stake of a1
 block_hash("a0");
 my $block0 = QBitcoin::Generate->generate($time);
 ok($block0, "Genesis block generated");
@@ -56,7 +57,7 @@ ok($block0, "Genesis block generated");
 is(QBitcoin::Wallet->change_password(undef, "pass1"), undef, "wallet keys encrypted");
 ok(QBitcoin::Wallet->signing_available, "signing available while unlocked");
 
-my $stake_tx = send_tx(-$static_reward);
+my $stake_tx = send_tx(-$static_reward, $coin);
 undef $last_tx;
 my $tx = send_tx(0);
 my $tx2 = send_tx(0, $tx, $myaddr->redeem_script);

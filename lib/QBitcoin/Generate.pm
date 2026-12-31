@@ -668,9 +668,8 @@ sub _generate {
     if ($reward) {
         $stake_tx or return;
         if (!@{$stake_tx->in}) {
-            # Genesis node can validate block with the very first coinbase transaction
-            # or create genesis block without validation amount
-            if (!$config->{genesis} || QBitcoin::Block->best_weight > 0) {
+            # Only the genesis block may have a stake without inputs
+            if (!$config->{genesis} || $prev_block) {
                 # The decision stands until a new trigger (generate_new) or the next
                 # slot, as for our published block in generate(): without closing the
                 # gate here every main-loop pass would choose the transactions again

@@ -57,12 +57,13 @@ my $myaddr = QBitcoin::MyAddress->create({
 QBitcoin::Coins->init();
 
 my $time = GENESIS_TIME;
+my $coin = send_tx(0); # goes to the genesis block, for the stake of a1
 block_hash("a0");
 QBitcoin::Generate->generate($time)
     or die "genesis block not generated\n";
 
 # A heavy peer block a1 confirms a coin on our staked address.
-my $stake_tx = send_tx(-$static_reward);
+my $stake_tx = send_tx(-$static_reward, $coin);
 undef $last_tx;
 my $tx  = send_tx(0);
 my $tx2 = send_tx(0, $tx, $myaddr->redeem_script);

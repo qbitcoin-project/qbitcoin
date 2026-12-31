@@ -46,11 +46,12 @@ QBitcoin::Coins->init();
 is(QBitcoin::Coins->total(), 0, "No coins before genesis");
 
 my $time = GENESIS_TIME;
+my $coin = send_tx(0); # goes to the genesis block, for the stake of a1
 block_hash("a0");
 my $block0 = QBitcoin::Generate->generate($time);
 ok($block0, "Genesis block generated");
 
-my $stake_tx = send_tx(-$static_reward);
+my $stake_tx = send_tx(-$static_reward, $coin);
 undef $last_tx;
 my $tx = send_tx(0);
 my $tx2 = send_tx(0, $tx, $myaddr->redeem_script);
