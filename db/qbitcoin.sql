@@ -9,7 +9,6 @@ CREATE TABLE `block` (
   downgraded bigint unsigned NOT NULL DEFAULT 0,
   downgrade_pinned bigint unsigned NOT NULL DEFAULT 0,
   reward_fund bigint unsigned NOT NULL DEFAULT 0,
-  min_fee bigint unsigned NOT NULL DEFAULT 0,
   prev_hash binary(32) DEFAULT NULL,
   merkle_root binary(32) NOT NULL,
   norm int unsigned NOT NULL DEFAULT 65536

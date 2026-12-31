@@ -211,12 +211,12 @@ my $evil_up = QBitcoin::Coinbase->new(
     upgrade_stop     => 0,
 );
 my $evil_tx = QBitcoin::Transaction->new_coinbase($evil_up, 0);
-my $prev_block = QBitcoin::Block->new(height => 0, upgraded => 0, upgrade_stopped => 0, weight => 0, time => $T0, min_fee => 0, size => 0);
+my $prev_block = QBitcoin::Block->new(height => 0, upgraded => 0, upgrade_stopped => 0, weight => 0, time => $T0, size => 0);
 my @chosen = QBitcoin::Mempool->choose_for_block(0, time(), $prev_block, 1, 0);
 is_deeply([ map { $_->hash } grep { $_->is_coinbase || $_->is_upgrade_stop } @chosen ],
           [ $coinbase_tx1->hash, $coinbase_tx2->hash, $marker_tx->hash ],
           "mempool orders coinbases before the marker and drops the post-stop coinbase");
-my $stopped_block = QBitcoin::Block->new(height => 0, upgraded => 0, upgrade_stopped => 1, weight => 0, time => $T0, min_fee => 0, size => 0);
+my $stopped_block = QBitcoin::Block->new(height => 0, upgraded => 0, upgrade_stopped => 1, weight => 0, time => $T0, size => 0);
 @chosen = QBitcoin::Mempool->choose_for_block(0, time(), $stopped_block, 1, 0);
 is_deeply([ grep { $_->is_coinbase || $_->is_upgrade_stop } @chosen ], [],
           "no coinbase and no second marker after the stop in the branch");

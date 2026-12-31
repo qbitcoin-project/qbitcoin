@@ -129,8 +129,7 @@ cmp_ok($fee_size, '>', MIN_NORM, "The block is above the norm");
     ok(in_mempool($large), "Large transaction which pays less than the floor rate is accepted below the checkpoint");
     my $prev_block = $best_block;
     ok(next_block(@$third, @$free, $large), "The block of them is accepted below the checkpoint");
-    is($best_block->min_fee, min_fee($prev_block, $fee_size), "...min_fee of the block is counted");
-    cmp_ok($best_block->min_fee, '>', MIN_FEE, "...and is above what its transactions pay");
+    cmp_ok(min_fee($prev_block, $fee_size), '>', MIN_FEE, "...min_fee of the block is above what its transactions pay");
     is($best_block->norm, block_norm($prev_block, $fee_size), "...the norm is counted by its size");
     cmp_ok($best_block->norm, '>', MIN_NORM, "...and has grown");
 }
@@ -151,7 +150,6 @@ ok(!skip_scripts(), "Full validation once the checkpoint is reached");
     ok(!next_block(@$third), "The block above the norm on the floor rate is rejected above the checkpoint");
     ok(!next_block(@$free), "The block with two free transactions is rejected");
     ok(next_block(@$third[0, 1], $free->[0]), "The block within the norm with one free transaction is accepted");
-    is($best_block->min_fee, MIN_FEE, "...its min_fee is the floor rate");
 }
 
 done_testing();

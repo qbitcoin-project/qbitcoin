@@ -103,7 +103,6 @@ sub next_block {
         $height++;
         $weight += 2;
         my $fee_size = sum0(map { $_->size } grep { $_->is_standard } @tx);
-        is($best_block->min_fee, min_fee($prev_block, $fee_size), "block $height: min_fee by the size of its standard transactions");
         is($best_block->norm, block_norm($prev_block, $fee_size), "block $height: the norm by this size");
         return 1;
     }
@@ -132,7 +131,6 @@ my $floor_fee = fee_by_rate(MIN_FEE, THIRD_SIZE);
     is(scalar(@chosen), 2, "...two of them are chosen for the next block");
     ok(!next_block(@tx), "...and the block of three is rejected");
     ok(next_block(@chosen), "The block of two is accepted");
-    is($best_block->min_fee, MIN_FEE, "...its min_fee is the floor rate");
     is($best_block->norm, MIN_NORM, "...and the norm is the lowest one");
     is(scalar(chosen()), 1, "The third one is chosen for the next block");
 }
@@ -147,8 +145,8 @@ my $floor_fee = fee_by_rate(MIN_FEE, THIRD_SIZE);
     is_deeply(hashes(chosen()), hashes(@tx), "The transactions which pay the surge rate are chosen, the ones on the floor rate are not");
     ok(!next_block(@tx, $cheap), "The block above the norm with a transaction on the floor rate is rejected");
     my $prev_norm = $best_block->norm;
+    is(min_fee($best_block, 3 * THIRD_SIZE), int(SURGE_FEE * 3 * THIRD_SIZE / $prev_norm), "min_fee of a block of them is the surge rate in proportion to its size");
     ok(next_block(@tx), "The block above the norm of the ones which pay the surge rate is accepted");
-    is($best_block->min_fee, int(SURGE_FEE * 3 * THIRD_SIZE / $prev_norm), "...its min_fee is the surge rate in proportion to its size");
     is($best_block->norm, $prev_norm + int((6 * THIRD_SIZE - $prev_norm) / 100), "...and the norm has grown");
 }
 
@@ -161,7 +159,6 @@ my $floor_fee = fee_by_rate(MIN_FEE, THIRD_SIZE);
     my @tx = map { send_sized_tx(HALF_SIZE, fee_by_rate(MIN_FEE, HALF_SIZE), shift @coins) } 1 .. 2;
     is_deeply(hashes(chosen()), hashes(@tx), "Both are chosen on the floor rate");
     ok(next_block(@tx), "...and the block of them is accepted");
-    is($best_block->min_fee, MIN_FEE, "...its min_fee is the floor rate");
     is($best_block->norm, $norm, "...and the norm is the same: the block is not above it");
 }
 
@@ -174,7 +171,6 @@ my $floor_fee = fee_by_rate(MIN_FEE, THIRD_SIZE);
     my $tx = send_tx(fee_by_rate(MIN_FEE, SMALL_SIZE), shift @coins);
     ok(next_block($coinbase, $tx), "The block with a huge coinbase transaction and a standard one on the floor rate is accepted");
     cmp_ok($best_block->size, '>', HUGE_SIZE, "...the block is large");
-    is($best_block->min_fee, 0, "...and its min_fee is as for the standard transaction alone");
     cmp_ok($best_block->norm, '<=', $norm, "...and the norm has not grown");
 }
 

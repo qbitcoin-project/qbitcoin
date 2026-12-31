@@ -107,9 +107,11 @@ sub next_block_min_fee {
     return min_fee($best_block, sum0(map { $_->size } @_));
 }
 
+my $block_min_fee; # of the last generated block
 # Generate the next block of the mempool transactions
 sub generate_block {
     my @chosen = next_block_txs();
+    $block_min_fee = next_block_min_fee(@chosen);
     my $reward = QBitcoin::Block->block_reward($best_block, sum0(map { $_->fee } @chosen), $block_time);
     my $stake = send_tx(-$reward, shift @coins);
     my $height = $best_block->height + 1;
@@ -229,7 +231,7 @@ sub check_target {
     }
     ok(defined(QBitcoin::Transaction->get($tx->hash)->block_height),
         "$name: confirmed in $blocks blocks of $target with fee rate $fee_per_kb");
-    cmp_ok(int($fee * 1024 / LARGE_SIZE), '>=', $best_block->min_fee, "$name: pays min_fee of its block");
+    cmp_ok(int($fee * 1024 / LARGE_SIZE), '>=', $block_min_fee, "$name: pays min_fee of its block");
     return $blocks;
 }
 
