@@ -123,7 +123,15 @@ sub _connect {
         # level, and the level is a server setting which may be changed
         $handle->do("SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ");
     }
+    # data2int64() of QBitcoin::Utils::_unpack_data_value(). A function is created on a connection,
+    # and each forked request handler opens its own one, so this is done here and not on the first use
+    $handle->sqlite_create_function("data2int64", 1, \&_data2int64) if $handle->get_info(17) eq "SQLite";
     return $handle;
+}
+
+sub _data2int64 {
+    my ($data) = @_;
+    return defined($data) ? unpack("Q<", $data) : undef;
 }
 
 # A forked request handler answers from the memory of the master as it was at the fork,

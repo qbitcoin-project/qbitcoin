@@ -510,10 +510,7 @@ sub get_address_utxo {
 
 sub _unpack_data_value {
     if (dbh->get_info(17) eq "SQLite") {
-        state $created =
-            dbh->sqlite_create_function('data2int64', 1, sub {
-                 return defined $_[0] ? unpack("Q<", $_[0]) : undef;
-            });
+        # The function is created on each connection, see QBitcoin::ORM::_connect()
         return "data2int64(SUBSTR(data, 2, 8))";
     }
     elsif (dbh->get_info(17) eq "PostgreSQL") {
