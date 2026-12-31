@@ -64,7 +64,7 @@ use constant COMMON_CONST => {
     UPGRADE_MAX_BLOCKS => 1400000, # middle 2036
     UPGRADE_MAX_VALUE  => 10_500_000 * 100_000_000, # 10.5M BTC - stop conversion when upgraded reaches this
     STATIC_REWARD      => 20_000_000, # 0.2 QBTC/block after upgrade finished
-    REWARD_HALVING     => 10_000_000, # blocks, halving every ~ 3 years and emit 4M QBTC total as block rewards
+    REWARD_HALVING     => 10_000_000, # timeslots, halving every ~ 3 years; 2 * STATIC_REWARD * REWARD_HALVING coins in total as block rewards
     STAKE_MATURITY     => 12*3600,    # 12 hours
 };
 

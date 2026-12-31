@@ -60,7 +60,7 @@ use constant QBITCOIN_CONST => {
     # as tx fee into the reward_fund; the rest is refunded to the slashed owner.
     SLASHING_FINE_NUM       => 1,
     SLASHING_FINE_DEN       => 10,  # 10%
-    # How long (in best-chain blocks) a seen stake is retained in memory to detect
+    # How long (in timeslots) a seen stake is retained in memory to detect
     # equivocation. Beyond INCORE_LEVELS + FORCE_BLOCKS a reorg is penalized, so an
     # equivocation buried deeper can no longer be profitably slashed anyway.
     SLASHING_WINDOW         => 6 + 100, # INCORE_LEVELS + FORCE_BLOCKS
