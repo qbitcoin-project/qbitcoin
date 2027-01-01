@@ -553,15 +553,19 @@ sub cmd_exec {
 
 # Params: <leaf_hash> <merkle_path> <merkle_root>
 # Verify that the merkle path from leaf_hash leads to merkle_root
-# Result: <leaf_hash> in stack if verified, else error
+# Result: all three parameters are removed from the stack if verified, else error
+# The tree: the node of a leaf is hash256(leaf_hash), an inner node is hash256(L . R) where L and R are the two
+# nodes below it in the sorted order; merkle_path is the sibling nodes from the leaf to the root.
+# The leaf hash is 32 bytes and L . R is 64 bytes, so neither an inner node can be given as a leaf nor a leaf
+# as an inner node, whatever hash of the leaf the script uses (see test/mast-leaf-hash.t)
 sub cmd_mastverify {
     my ($state) = @_;
     return unless $state->ifstate;
     my $stack = $state->stack;
     @$stack >= 3 or return 0;
     my ($hash, $merkle_path, $merkle_root) = splice(@$stack, -3);
-    # 64 bytes are hashed per 32-byte node of the path, paid as by the hash commands
-    ($state->budget -= 2 * length($merkle_path)) >= 0 or return 0;
+    # The leaf hash and 64 bytes per 32-byte node of the path are hashed, paid as by the hash commands
+    ($state->budget -= length($hash) + 2 * length($merkle_path)) >= 0 or return 0;
     _check_merkle_path($hash, $merkle_path, $merkle_root)
         or return 0;
     return undef;
@@ -574,12 +578,13 @@ sub _merkle_hash {
 sub _check_merkle_path {
     my ($hash, $merkle_path, $merkle_root) = @_;
 
-    my $cur_hash = $hash;
-    my $hashlen = length($cur_hash);
+    my $hashlen = length($hash);
     my $pathlen = length($merkle_path);
     $hashlen == 32 or return 0;
     length($merkle_root) == $hashlen or return 0;
     $pathlen % $hashlen == 0 or return 0;
+    # Not a single sha256: with it L . R hashed by OP_SHA256 would pass for a leaf
+    my $cur_hash = hash256($hash);
     my $ndx = 0;
     while ($ndx < $pathlen) {
         my $next_hash = substr($merkle_path, $ndx, $hashlen);

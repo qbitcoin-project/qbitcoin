@@ -14,10 +14,13 @@ use QBitcoin::Script qw(script_eval op_pushdata);
 
 $config->{debug} = 0;
 
-my @hashes = map { pack("H*", $_ x 64) } ( 1 .. 8 );
-my @merkle_l1 = (hash256( $hashes[0] . $hashes[1] ), hash256( $hashes[2] . $hashes[3] ), hash256( $hashes[4] . $hashes[5] ), hash256( $hashes[6] . $hashes[7] ));
-my @merkle_l2 = ( hash256( $merkle_l1[0] . $merkle_l1[1] ), hash256( $merkle_l1[2] . $merkle_l1[3] ) );
-my $merkle_root = hash256( $merkle_l2[0] . $merkle_l2[1] );
+# Inner node: the nodes below are sorted
+sub node { hash256(join("", sort @_)) }
+
+my @hashes = map { hash256(pack("H*", $_ x 64)) } ( 1 .. 8 ); # nodes of the leaves
+my @merkle_l1 = ( node(@hashes[0,1]), node(@hashes[2,3]), node(@hashes[4,5]), node(@hashes[6,7]) );
+my @merkle_l2 = ( node(@merkle_l1[0,1]), node(@merkle_l1[2,3]) );
+my $merkle_root = node(@merkle_l2);
 
 my @ok = (
     [ "1"x64 => $hashes[1] . $merkle_l1[1] . $merkle_l2[1] ],

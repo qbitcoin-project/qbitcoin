@@ -116,10 +116,10 @@ my @same = map { ("\x55" x 520) . pack("C", $_) } 0 .. 125; # 126 elements of 52
 my $pick_loop = join("", map { op_pushdata(pack_int($_)) . OP_PICK . OP_HASH256 . OP_DROP } 0 .. 125);
 ok(script_eval([@same], ($pick_loop x 2) . (OP_2DROP x 63) . OP_1, "", 0), "126 elements hashed twice each");
 ok(!script_eval([@same], ($pick_loop x 3) . (OP_2DROP x 63) . OP_1, "", 0), "126 elements hashed three times each");
-# OP_MASTVERIFY hashes 64 bytes per node of the path and pays them: the path is verified once
+# OP_MASTVERIFY hashes the leaf hash and 64 bytes per node of the path and pays them: the path is verified once
 my $leaf_hash = hash256("leaf");
 my @path = map { hash256("node $_") } 1 .. 1000;
-my $root = $leaf_hash;
+my $root = hash256($leaf_hash);
 $root = hash256($_ lt $root ? $_ . $root : $root . $_) foreach @path;
 ok(script_eval([$leaf_hash, join("", @path), $root], OP_MASTVERIFY . OP_1, "", 0), "mastverify with a 1000-level path");
 ok(!script_eval([$leaf_hash, join("", @path), $root], OP_3DUP . OP_MASTVERIFY . OP_MASTVERIFY . OP_1, "", 0), "mastverify of the path twice exceeds the budget");
