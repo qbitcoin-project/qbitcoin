@@ -1,5 +1,13 @@
 # Changes
 
+## 0.6.6 (2027-01-01)
+
+- OP_MASTVERIFY hashes the leaf hash once more
+- Stake transaction without inputs is valid in the genesis block only
+- Comments: SLASHING_WINDOW and REWARD_HALVING are in timeslots
+- Compute the static part of total_coins after a restart by timeslots
+- Show the hostname of a peer in the web admin, return it by REST /admin/peers
+
 ## 0.6.5 (2026-12-31)
 
 - A btc reorg drops the unconfirmed upgrades of the reverted btc blocks and counts their confirmation time anew
