@@ -4,7 +4,10 @@ import { ArrowUpOutlined, ArrowDownOutlined } from '@ant-design/icons';
 
 import type { IPeer } from '@/entities/Peer';
 
+import { PeerHostname } from '../ui/PeerHostname';
 import { formatBytes, formatUptime } from './formatters';
+
+import cls from '../ui/Peers.module.css';
 
 export function usePeersColumns() {
 
@@ -14,6 +17,12 @@ export function usePeersColumns() {
             dataIndex: 'addr',
             key: 'addr',
             ellipsis: true,
+            render: (addr: string, peer: IPeer) => (
+                <>
+                    <div className={cls.addr} title={addr}>{addr}</div>
+                    <PeerHostname peer={peer}/>
+                </>
+            ),
         },
         {
             title: 'Network',

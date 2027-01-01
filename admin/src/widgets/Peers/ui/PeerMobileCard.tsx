@@ -5,6 +5,7 @@ import { ArrowUpOutlined, ArrowDownOutlined } from '@ant-design/icons';
 import type { IPeer } from '@/entities/Peer';
 
 import { formatBytes, formatUptime } from '../lib/formatters';
+import { PeerHostname } from './PeerHostname';
 
 import cls from './Peers.module.css';
 
@@ -18,7 +19,10 @@ export const PeerMobileCard = memo(function PeerMobileCard({ peer }: PeerMobileC
         <Card size="small" className={cls.mobileCard}>
             <div className={cls.mobileRow}>
                 <span className={cls.mobileLabel}>Address</span>
-                <span className={cls.mobileValue}>{peer.addr}</span>
+                <span className={cls.mobileValue}>
+                    {peer.addr}
+                    <PeerHostname peer={peer}/>
+                </span>
             </div>
             <div className={cls.mobileRow}>
                 <span className={cls.mobileLabel}>Network</span>

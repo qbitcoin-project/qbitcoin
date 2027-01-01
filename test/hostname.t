@@ -22,6 +22,8 @@ use QBitcoin::Config;
 use QBitcoin::IP qw(host_to_ips);
 use QBitcoin::Peer;
 use QBitcoin::Connection;
+use QBitcoin::ConnectionList;
+use QBitcoin::REST;
 use QBitcoin::Protocol;
 use QBitcoin::Resolver;
 use QBitcoin::Fork;
@@ -139,6 +141,18 @@ my @scheduled;
     recv_version($config_conn, hostname => "localhost");
     ok($config_conn->peer->hostname_verified, "announced name matching the configured one verified");
     is_deeply(\@scheduled, [], "no DNS check for the name the peer is configured by");
+}
+
+# The list of the connected peers for the admin page (REST /admin/peers)
+{
+    my @conn = map { make_connection() } 1 .. 3;
+    $conn[0]->peer->update(hostname => "verified.example.com", hostname_verified => 1);
+    $conn[1]->peer->update(hostname => "claimed.example.com", hostname_verified => 0);
+    no warnings 'redefine';
+    local *QBitcoin::ConnectionList::connected = sub { @conn };
+    is_deeply([ map { [ $_->{hostname}, $_->{hostname_verified} ? 1 : 0 ] } @{QBitcoin::REST::peer_info()} ],
+        [ [ "verified.example.com", 1 ], [ "claimed.example.com", 0 ], [ "", 0 ] ],
+        "hostname in the REST list of peers");
 }
 
 # The real background resolver: wait for the forked child's verdict

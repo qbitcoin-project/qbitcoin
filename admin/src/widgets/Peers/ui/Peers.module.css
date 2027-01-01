@@ -36,6 +36,21 @@
     color: var(--text-color-secondary);
 }
 
+.addr,
+.hostname {
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.hostname {
+    font-size: 12px;
+    color: var(--text-color-secondary);
+}
+
+.hostnameUnverified {
+    margin-right: 4px;
+}
+
 /* Mobile card list */
 .mobileList {
     display: none;

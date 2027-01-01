@@ -1154,6 +1154,8 @@ sub peer_info {
         push @peers, {
             addr        => ip_port_str($connection->addr, $connection->port),
             addrlocal   => ip_port_str($connection->my_addr, $connection->my_port),
+            hostname    => $peer->display_hostname // "",
+            hostname_verified => $peer->display_hostname_verified ? TRUE : FALSE,
             inbound     => $connection->direction == DIR_IN ? TRUE : FALSE,
             protocol    => $connection->type,
             software    => $peer->software // "",
