@@ -86,7 +86,7 @@ $gen_module->mock('_generate', sub {
 });
 
 QBitcoin::Generate::Control->generate_level(undef);
-my $slot = timeslot(time());
+my $slot = GENESIS_TIME + BLOCK_INTERVAL * FORCE_BLOCKS; # the slot of a2
 QBitcoin::Generate->generate($slot);
 
 is(QBitcoin::Block->blockchain_height, 0, "the equivocated branch is dropped despite its higher weight");

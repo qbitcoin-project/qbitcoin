@@ -273,7 +273,7 @@ sub main_loop {
                     }
                 }
                 elsif (!$generated_time || $timeslot > timeslot($generated_time)) {
-                    my $next_forced = $blockchain_time - ($blockchain_time - GENESIS_TIME) % (BLOCK_INTERVAL*FORCE_BLOCKS) + BLOCK_INTERVAL*FORCE_BLOCKS;
+                    my $next_forced = QBitcoin::Generate->next_forced_slot($blockchain_time);
                     if ($config->{genesis} && $timeslot > $next_forced) {
                         $timeslot = $next_forced;
                     }

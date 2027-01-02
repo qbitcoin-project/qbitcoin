@@ -484,6 +484,62 @@ sub _have_weight_tx {
     return 0;
 }
 
+# The slot of the first forced block after this time: the next block can not be in a later one,
+# see "Forced block missed" in QBitcoin::Block::Validate
+sub next_forced_slot {
+    my $class = shift;
+    my ($time) = @_;
+    my $timeslot = timeslot($time);
+    my $period = BLOCK_INTERVAL * FORCE_BLOCKS;
+    return $timeslot - ($timeslot - GENESIS_TIME) % $period + $period;
+}
+
+# generate() may replace several last blocks of the best branch, and some of them may be in
+# the slots of forced blocks. The branch is not valid without these blocks, and nobody but
+# the genesis node would make them later, so the node makes them all itself, see
+# fill_forced_slots(). Is it able to, from the forced slot $slot up to $timeslot, if the best
+# branch is cut to $prev_block? To be checked before the branch is cut: with a stake published
+# in one of these slots already, another one would be equivocation. The same for the slots up
+# to the startup one, for the genesis node too: its exception in _generate() is for a stalled
+# chain, and here the slots are filled.
+sub can_fill_forced_slots {
+    my $class = shift;
+    my ($prev_block, $slot, $timeslot) = @_;
+    return 1 if $slot >= $timeslot;
+    if (QBitcoin::Block->block_reward($prev_block, 0, $slot)) {
+        my $stake_tx = make_stake_tx("0e0", "", $slot, $prev_block->height);
+        $stake_tx && @{$stake_tx->in}
+            or return 0;
+    }
+    for (; $slot < $timeslot; $slot += BLOCK_INTERVAL * FORCE_BLOCKS) {
+        return 0 if QBitcoin::Generate::Control->staked_slot($slot)
+            || !QBitcoin::Generate::Control->may_stake_slot($slot);
+    }
+    return 1;
+}
+
+# Make the forced blocks missed between the best block and $timeslot. With $branch_only the
+# transactions of the mempool are left for the block in $timeslot, see contest_level().
+# Returns false if some of them is not made: then there can be no block in $timeslot.
+sub fill_forced_slots {
+    my $class = shift;
+    my ($timeslot, $branch_only) = @_;
+    while (my $best = QBitcoin::Block->best_block) {
+        my $slot = $class->next_forced_slot($best->time);
+        $slot < $timeslot
+            or last;
+        Debugf("Fill missed forced slot %u after block %s height %u", $slot, $best->hash_str, $best->height);
+        $class->_generate($slot, $best->height + 1, $best, $branch_only);
+        if (QBitcoin::Block->best_block->hash eq $best->hash) {
+            Warningf("Can't generate block for missed forced slot %u, skip slot %u", $slot, $timeslot);
+            # The decision stands until a new trigger (generate_new) or the next slot
+            QBitcoin::Generate::Control->generated_time($timeslot);
+            return 0;
+        }
+    }
+    return 1;
+}
+
 sub generate {
     my $class = shift;
     my ($time) = @_;
@@ -510,6 +566,9 @@ sub generate {
         # contest_level builds our competing block directly in it (there is no separate top
         # block to add) and returns true so we stop here.
         return if $class->contest_level($level, $timeslot);
+        # Our block may have replaced several blocks of the peer, not only the contested one
+        $class->fill_forced_slots($timeslot, 1)
+            or return;
     }
     # Slashing: if the best branch rests on an equivocated (banned) stake we hold
     # evidence for, that branch is invalid regardless of its weight. Drop the best
@@ -519,13 +578,24 @@ sub generate {
     # would self-equivocate; the slashing tx waits in the mempool and we retry next slot.
     if (!QBitcoin::Generate::Control->staked_slot($timeslot)) {
         if (defined(my $banned_height = QBitcoin::Slashing->banned_height_in_best())) {
-            while (1) {
-                my $tip = QBitcoin::Block->blockchain_height;
-                last unless defined($tip) && $tip >= $banned_height;
-                my $bad = QBitcoin::Block->best_block($tip)
-                    or last;
-                Debugf("Drop equivocated best block %s height %u for slashing", $bad->hash_str, $tip);
-                $bad->unconfirm();
+            my $valid = $banned_height > 0 ? QBitcoin::Block->best_block($banned_height - 1) : undef;
+            if ($valid && $class->can_fill_forced_slots($valid, $class->next_forced_slot($valid->time), $timeslot)) {
+                while (1) {
+                    my $tip = QBitcoin::Block->blockchain_height;
+                    last unless defined($tip) && $tip >= $banned_height;
+                    my $bad = QBitcoin::Block->best_block($tip)
+                        or last;
+                    Debugf("Drop equivocated best block %s height %u for slashing", $bad->hash_str, $tip);
+                    $bad->unconfirm();
+                }
+                # With the mempool: the slashing tx is for the first block, the stakes
+                # of the next ones may outweigh it (see QBitcoin::Block::slashing_weight_ok)
+                $class->fill_forced_slots($timeslot)
+                    or return;
+            }
+            else {
+                Debugf("Keep equivocated best block height %u: can't make the forced blocks instead of the dropped ones",
+                    $banned_height);
             }
         }
     }
@@ -616,10 +686,15 @@ sub contest_level {
         # free (we pass the $contest flag) for the current-timeslot block generate() builds on
         # top after we return; otherwise our branch could end up without a current-slot block
         # while the contested branch gets one and so weighs more.
-        my $max_slot = GENESIS_TIME +
-            (int(($prev_block->time - GENESIS_TIME) / BLOCK_INTERVAL / FORCE_BLOCKS) + 1) * FORCE_BLOCKS * BLOCK_INTERVAL;
+        my $max_slot = $class->next_forced_slot($prev_block->time);
         my $build_slot = $timeslot - BLOCK_INTERVAL;
         $build_slot = $max_slot if $build_slot > $max_slot;
+        # Our block replaces all the blocks above it too: the forced ones are to be made again
+        if (!$class->can_fill_forced_slots($prev_block, $class->next_forced_slot($build_slot), $timeslot)) {
+            Debugf("Do not contest block %s height %u: can't make the forced blocks after it",
+                $contested->hash_str, $level);
+            return 0;
+        }
         Debugf("Contest block %s height %u from past slot %u, build at slot %u",
             $contested->hash_str, $level, $contested_slot, $build_slot);
         $class->_generate($build_slot, $level, $prev_block, 1);

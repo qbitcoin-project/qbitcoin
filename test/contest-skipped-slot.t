@@ -89,7 +89,7 @@ $generate_module->mock('_generate', sub {
     push @gen, [ $timeslot, $height, $prev_block ? $prev_block->hash : undef, $contest ];
     return undef;
 });
-my $now_slot = timeslot(time());
+my $now_slot = GENESIS_TIME + 3 * BLOCK_INTERVAL * FORCE_BLOCKS / 2; # between a2 and the next forced slot
 QBitcoin::Generate::Control->generate_level(1);
 QBitcoin::Generate->generate($now_slot);
 is(scalar(@gen), 2, "generate builds two blocks");
